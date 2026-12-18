@@ -1,0 +1,4 @@
+interface:
+  display_name: Agent Charter
+  short_description: Manage local team workflows, reviews and Git checks
+  default_prompt: Use $agent-charter to inspect the current ledger and suggest next actions.

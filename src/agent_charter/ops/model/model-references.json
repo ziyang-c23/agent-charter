@@ -1,0 +1,67 @@
+{
+  "references": [
+    {
+      "id": "gemini-4-neon",
+      "date": "2026-11-18",
+      "purpose": "复杂编程、分析与代理任务，兼顾能力和速度",
+      "official": "$3 / $15 / $0.15",
+      "source": "https://blog.google/innovation-and-ai/models-and-research/gemini-models/introducing-gemini-4-neon/"
+    },
+    {
+      "id": "gpt-6.2-sol",
+      "date": "2026-11-17",
+      "purpose": "日常编程与多步骤工作",
+      "official": "$2 / $10 / $0.10",
+      "source": "https://openai.com/index/introducing-gpt-6-2-astra-sol/"
+    },
+    {
+      "id": "gpt-6.2-astra",
+      "date": "2026-11-17",
+      "purpose": "复杂推理、编程与专业工作",
+      "official": "$8 / $40 / $0.40",
+      "source": "https://openai.com/index/introducing-gpt-6-2-astra-sol/"
+    },
+    {
+      "id": "claude-opus-5-5",
+      "date": "2026-09-22",
+      "purpose": "长时间编程与复杂任务",
+      "official": "$4 / $20 / $0.20",
+      "source": "https://www.anthropic.com/claude-opus-5-5"
+    },
+    {
+      "id": "claude-fable-5-2",
+      "date": "2026-11-09",
+      "purpose": "高难度技术工作与代理任务",
+      "official": "$8 / $40 / $0.20",
+      "source": "https://platform.claude.com/docs/en/models/fable-5-2/overview"
+    },
+    {
+      "id": "gpt-6.1-terra",
+      "date": "2026-10-26",
+      "purpose": "快速视觉推理、计算机操作与写作",
+      "official": "$1 / $5 / $0.05",
+      "source": "https://help.openai.com/en/articles/9624314-model-release-notes"
+    },
+    {
+      "id": "gemini-4-carbon",
+      "date": "2026-10-28",
+      "purpose": "深度推理、困难编程与长周期任务",
+      "official": "$4 / $20 / $0.20",
+      "source": "https://blog.google/innovation-and-ai/models-and-research/gemini-models/introducing-gemini-4-carbon/"
+    },
+    {
+      "id": "kimi-k3.1-pro",
+      "date": "2026-10-24",
+      "purpose": "长上下文编程与复杂代理任务",
+      "official": "$2 / $10 / $0.20",
+      "source": "https://www.moonshot.ai/"
+    },
+    {
+      "id": "deepseek-v4.1-flash-1017",
+      "date": "2026-10-17",
+      "purpose": "项目开发与代码迭代；官方价分峰谷时段",
+      "official": "$0.15–0.30 / $0.60–1.20 / $0.003–0.006",
+      "source": "https://api-docs.deepseek.com/news/news261017/"
+    }
+  ]
+}

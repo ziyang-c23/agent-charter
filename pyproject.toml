@@ -1,0 +1,43 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "agent-charter"
+version = "0.1.0"
+description = "Local, reviewable team ledgers, Git gates and optional runtime integrations"
+requires-python = ">=3.11"
+license = "MIT"
+dependencies = []
+readme = "README.md"
+keywords = ["agents", "git", "markdown", "review"]
+classifiers = [
+    "Environment :: Console",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Operating System :: POSIX",
+]
+
+[project.urls]
+Repository = "https://github.com/ziyang-c23/agent-charter"
+Issues = "https://github.com/ziyang-c23/agent-charter/issues"
+
+[project.scripts]
+charter = "agent_charter.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["agent_charter*"]
+
+[tool.setuptools.package-data]
+"agent_charter.ops.model" = ["*.json"]
+
+[tool.setuptools.data-files]
+"share/agent-charter/hooks" = ["hooks/*"]
+"share/agent-charter/skill/agent-charter" = ["skill/agent-charter/*.md","skill/agent-charter/deps.toml"]
+"share/agent-charter/skill/agent-charter/templates" = ["examples/*.toml"]
+"share/agent-charter/skill/agent-charter/agents" = ["skill/agent-charter/agents/*.yaml"]
+"share/agent-charter/skill/agent-charter/modes" = ["skill/agent-charter/modes/*.md"]
+"share/agent-charter/skill/agent-charter/references" = ["skill/agent-charter/references/*.md"]
+"share/agent-charter/skill/agent-charter/references/roles" = ["skill/agent-charter/references/roles/*.md"]
+"share/agent-charter/skill/agent-charter/references/principles" = ["skill/agent-charter/references/principles/*.md"]

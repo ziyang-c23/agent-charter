@@ -1,0 +1,11 @@
+# Optional user settings. Include a trusted hub file to share policy.
+# include = "~/workspaces/hub/charter.toml"
+# Explicit paths enable federated search and watch.
+# repositories = ["~/workspaces/project"]
+# [runtime]
+# provider = "orca"  # default none
+# [notify]
+# driver = "command" # none, command, feishu, webhook or slack
+# command = ["my-notifier"] # reads JSON on stdin, returns channel:receipt_id
+# url_env = "CHARTER_WEBHOOK_URL" # https only
+# self_config = "~/.config/agent-charter/self.json" # trusted Feishu self

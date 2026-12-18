@@ -1,0 +1,36 @@
+#!/bin/sh
+# Finder and launchd may supply only the system PATH. Never search it for Python.
+set -eu
+
+select_python() {
+    for candidate do
+        case "$candidate" in
+            /*) ;;
+            *) continue ;;
+        esac
+        [ -x "$candidate" ] || continue
+        # Leave stdin untouched for charter model and for the app sync archive.
+        supported=$("$candidate" -I -S -c 'import sys; print(sys.version_info >= (3, 11))' </dev/null) || continue
+        if [ "$supported" = True ]; then
+            printf '%s\n' "$candidate"
+            return 0
+        fi
+    done
+    return 1
+}
+
+resolve_python() {
+    if [ "${CHARTER_PYTHON+x}" = x ]; then
+        select_python "$CHARTER_PYTHON"
+    else
+        select_python /opt/homebrew/opt/python@3.12/bin/python3.12 \
+                      /usr/local/opt/python@3.12/bin/python3.12 \
+                      /opt/homebrew/bin/python3 /usr/local/bin/python3 /usr/bin/python3 "$(command -v python3 || true)"
+    fi
+}
+
+if python=$(resolve_python); then
+    exec "$python" "$@"
+fi
+echo 'agent-charter requires Python 3.11+. Install python@3.12 or set CHARTER_PYTHON to an absolute interpreter path.' >&2
+exit 78

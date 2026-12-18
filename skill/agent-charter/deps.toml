@@ -1,0 +1,10 @@
+[runtime]
+python = ">=3.11"
+dependencies = []
+[install]
+command = "bin/install.sh"
+check = "charter --version"
+[optional]
+git = ["git", "gitleaks"]
+runtime = ["orca"]
+notifications = ["lark-cli"]

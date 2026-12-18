@@ -1,0 +1,34 @@
+name: Offline tests
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  ledger:
+    strategy:
+      matrix:
+        include:
+          - {os: ubuntu-latest, python: "3.11"}
+          - {os: ubuntu-latest, python: "3.12"}
+          - {os: macos-latest, python: "3.12"}
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - uses: astral-sh/setup-uv@v6
+      - name: Prepare build and Git scanner
+        run: |
+          mkdir -p "$HOME/tmp"
+          export TMPDIR="$HOME/tmp"
+          go install github.com/zricethezav/gitleaks/v8@v8.24.3
+          echo "$HOME/go/bin" >> "$GITHUB_PATH"
+          uv build --wheel
+      - name: Test offline
+        run: |
+          export TMPDIR="$HOME/tmp" PYTHONPATH="$PWD/src" CHARTER_BIN="$PWD/bin/charter" PYTHONDONTWRITEBYTECODE=1
+          unset CHARTER_PYTHON
+          python3 -m unittest discover -s tests
+          (cd app/gateway && python3 -m unittest discover -s tests)
+          gitleaks dir --redact .
+          if [ "$RUNNER_OS" = macOS ]; then bash app/macos/scripts/test.sh; fi

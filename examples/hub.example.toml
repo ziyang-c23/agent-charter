@@ -1,0 +1,21 @@
+# Trusted hub file. Link via the user config include.
+coordinator = "coordinator"
+repositories = [] # absolute or home-relative roots
+# parent_repo = "~/workspaces"
+# global_rules_extra = "~/house-rules.md"
+[git]
+worktree_root = "~/worktrees"
+[runtime]
+provider = "none"
+[notify]
+driver = "none"
+[check]
+retired_subrepos = []
+memory_max_entries = 30
+memory_max_bytes = 10240
+deprecated_memory_tokens = []
+# [check.allowed_members]
+# project = ["coordinator", "builder"]
+# [[check.extra_probes]]
+# name = "health"
+# command = ["health-report", "--json"]

@@ -1,0 +1,7 @@
+#!/bin/sh
+set -eu
+PATH="$HOME/.local/bin:/opt/homebrew/bin:$PATH"
+export PATH
+dir=$(python3 -I -c 'from pathlib import Path; import sys; print(Path(sys.argv[1]).resolve().parent)' "$0")
+if [ -x "$dir/../bin/charter" ]; then exec "$dir/../bin/charter" git hook pre-commit "$@"; fi
+exec charter git hook pre-commit "$@"

@@ -1,0 +1,6 @@
+# The whole instructions file is generated from these fields.
+# name = "Example" # defaults to directory name
+purpose = "Maintain this repository and its review evidence."
+verify = ["charter check"] # one command per entry
+red_lines = ["Keep credentials outside the repository."]
+notes = """Describe project-specific conventions here."""

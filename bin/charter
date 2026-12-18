@@ -1,0 +1,16 @@
+#!/bin/sh
+set -eu
+entry=$0
+while [ -L "$entry" ]; do
+    if [ -n "$(command -v readlink || :)" ]; then
+        target=$(readlink "$entry")
+    else
+        target=$(command -p readlink "$entry")
+    fi
+    case $target in
+        /*) entry=$target ;;
+        *) entry=${entry%/*}/$target ;;
+    esac
+done
+bin=${entry%/*}
+exec "$bin/charter-python" -IB "$bin/charter.py" "$@"
