@@ -3,6 +3,9 @@ import Testing
 
 @testable import WorkSwitch
 
+// Concurrent blocking CLI calls can starve the dispatch workers that drain
+// pipes and deliver cancellation on small runners. Keep the real deadlines.
+@Suite(.serialized)
 struct WorkSwitchTests {
   @Test func charterEnvironment() {
     #expect(CLIRunner.setting("BIN", env: ["CHARTER_BIN": "new"]) == "new")
