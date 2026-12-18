@@ -440,14 +440,23 @@ except BlockingIOError:
         first = dict(schemaVersion="charter-models.v1", updatedAt=now-60, balanceUsd=1, usedTotalUsd=2)
         second = dict(first, updatedAt=now-10, balanceUsd=3, usedTotalUsd=5)
         platform.publish(first, "first")
-        read = quota.read_cache
+        load, samestat = json.load, os.path.samestat
+        original = None
 
-        def switch_after_read(path):
-            old = read(path)
-            platform.publish(second, "second")
+        def switch_after_read(stream):
+            nonlocal original
+            old = load(stream)
+            if original is None:
+                original = stream
+                platform.publish(second, "second")
             return old
 
-        with patch("agent_charter.ops.quota.usage_cache.read_cache", side_effect=switch_after_read):
+        def reuse_if_released(before, after):
+            # An unlinked inode can be recycled once the last reader closes it.
+            return (original is not None and original.closed) or samestat(before, after)
+
+        with patch.object(json, "load", side_effect=switch_after_read), \
+                patch.object(os.path, "samestat", side_effect=reuse_if_released):
             report = quota.platform()
         self.assertNotIn("real24hCostUsd", report)
         self.assertFalse(report["available"])

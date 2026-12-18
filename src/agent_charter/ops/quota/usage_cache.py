@@ -296,31 +296,36 @@ def snapshot_values():
     if managed and path.name.casefold() != SNAPSHOT:
         raise ValueError("managed history requires a snapshot")
     now, points = time.time(), {}
-    history = path.with_name(HISTORY)
-    if path.suffix == ".jsonl":
-        history = path
-    else:
-        snapshot_stat = path.stat()
-        snapshot = read_cache(path)
-        if snapshot.get("schemaVersion", SCHEMA) != SCHEMA:
-            raise ValueError("unsupported snapshot version")
-        if managed or "schemaVersion" in snapshot:
-            version = snapshot.get("billingVersion")
-            if type(version) is not int or version != BILLING_VERSION:
-                raise ValueError("unbound billing snapshot")
-    if history == path or ("serverHours" not in snapshot and (history.exists() or history.is_symlink())):
+
+    def read_history(history):
         with private_file(observed_path(history)) as stream:
-            samples = [json.loads(line) for line in stream if line.strip()]
-        if history == path:
-            snapshot = samples[-1] if samples else {}
-        for row in samples:
-            stamp = timestamp(row.get("ts", row.get("timestamp", row.get("generatedAt"))))
-            values = balance(row.get("platform", row))
-            if "usedTotalUsd" in values and now-2*DAY <= stamp <= now:
-                points[stamp] = values["usedTotalUsd"]
-    if history != path and not os.path.samestat(snapshot_stat, path.stat()):
-        # A concurrent switch may have replaced both the balance and its history.
-        return dict(status="stale", available=False)
+            return [json.loads(line) for line in stream if line.strip()]
+
+    if path.suffix == ".jsonl":
+        samples = read_history(path)
+        snapshot = samples[-1] if samples else {}
+    else:
+        # Pin the inode until history is read. A switch can unlink the old
+        # snapshot and reuse its inode before a second path-based stat.
+        with private_file(observed_path(path)) as stream:
+            snapshot = json.load(stream)
+            if snapshot.get("schemaVersion", SCHEMA) != SCHEMA:
+                raise ValueError("unsupported snapshot version")
+            if managed or "schemaVersion" in snapshot:
+                version = snapshot.get("billingVersion")
+                if type(version) is not int or version != BILLING_VERSION:
+                    raise ValueError("unbound billing snapshot")
+            history = path.with_name(HISTORY)
+            samples = []
+            if "serverHours" not in snapshot and (history.exists() or history.is_symlink()):
+                samples = read_history(history)
+            if not os.path.samestat(os.fstat(stream.fileno()), path.stat()):
+                return dict(status="stale", available=False)
+    for row in samples:
+        stamp = timestamp(row.get("ts", row.get("timestamp", row.get("generatedAt"))))
+        values = balance(row.get("platform", row))
+        if "usedTotalUsd" in values and now-2*DAY <= stamp <= now:
+            points[stamp] = values["usedTotalUsd"]
     stamp = timestamp(snapshot.get("updatedAt", snapshot.get("ts", snapshot.get("timestamp", snapshot.get("generatedAt")))))
     if stamp > now:
         raise ValueError("future snapshot")
