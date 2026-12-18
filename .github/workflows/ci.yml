@@ -5,6 +5,7 @@ permissions:
 jobs:
   ledger:
     strategy:
+      fail-fast: false
       matrix:
         include:
           - {os: ubuntu-latest, python: "3.11"}
@@ -17,11 +18,15 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       - uses: astral-sh/setup-uv@v6
+      - uses: actions/setup-go@v7
+        with:
+          go-version: "1.26.x"
+          cache: false
       - name: Prepare build and Git scanner
         run: |
           mkdir -p "$HOME/tmp"
           export TMPDIR="$HOME/tmp"
-          go install github.com/zricethezav/gitleaks/v8@v8.24.3
+          GOBIN="$HOME/go/bin" go install github.com/zricethezav/gitleaks/v8@v8.24.3
           echo "$HOME/go/bin" >> "$GITHUB_PATH"
           uv build --wheel
       - name: Test offline
