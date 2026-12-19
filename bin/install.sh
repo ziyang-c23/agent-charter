@@ -1,3 +1,3 @@
 #!/bin/sh
 set -eu
-exec "$(dirname "$0")/charter" install "$@"
+exec "$(dirname "$0")/charter" setup install "$@"

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "agent-charter"
-version = "0.1.0"
+version = "0.2.0"
 description = "Local, reviewable team ledgers, Git gates and optional runtime integrations"
 requires-python = ">=3.11"
 license = "MIT"
@@ -28,9 +28,6 @@ charter = "agent_charter.cli:main"
 [tool.setuptools.packages.find]
 where = ["src"]
 include = ["agent_charter*"]
-
-[tool.setuptools.package-data]
-"agent_charter.ops.model" = ["*.json"]
 
 [tool.setuptools.data-files]
 "share/agent-charter/hooks" = ["hooks/*"]

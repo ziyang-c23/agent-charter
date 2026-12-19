@@ -3,14 +3,14 @@ import json
 from contextlib import redirect_stdout
 from unittest.mock import patch
 from agent_charter.cli import main
-from agent_charter.workflow.ledger.store import root_at, read, save
+from agent_charter.store.ledger import root_at, read, save
 
 from _harness import LedgerTestCase
 
 
 class TestDecisionsBrief(LedgerTestCase):
     def test_decision(self):
-        args=("decide","--slug","review","--title","Review","--why","evidence","--conclusion","ship")
+        args=("decide","add","--slug","review","--title","Review","--why","evidence","--conclusion","ship")
         self.call(*args)
         self.call(*args,code=3)
         self.report()
@@ -44,7 +44,7 @@ class TestDecisionsBrief(LedgerTestCase):
         old = self.decide("old")
         self.decide("middle", "--supersedes", "old")
         self.decide("new", "--supersedes", "middle")
-        with patch("agent_charter.workflow.ledger.decisions.save") as save_card:
+        with patch("agent_charter.engine.decisions.save") as save_card:
             self.assertFalse(self.decide("old", "--supersedes", "new", day="2026-12-13", code=2).exists())
             save_card.assert_not_called()
         fields, body = read(old)
@@ -62,7 +62,7 @@ class TestDecisionsBrief(LedgerTestCase):
         self.assertEqual({line.split(":")[-1] for line in result["details"]}, {"model-key", "github"})
         for value in (lesson, tag):
             self.assertNotIn(value, report)
-            self.assertNotIn(value, self.call("priors", "--json"))
+            self.assertNotIn(value, self.call("decide", "search", "--json"))
 
     def test_priors_bilingual_bm25_ranking(self):
         self.decide("branch", "--lesson", "隔离分支 复核")
@@ -82,11 +82,11 @@ class TestDecisionsBrief(LedgerTestCase):
     def test_priors_zero_match_returns_empty(self):
         path = self.decide("foo")
         self.assertEqual(self.priors("unrelated")["results"], [])
-        self.assertEqual(self.call("priors", "unrelated"), "No matching decisions.\n")
-        self.call("priors", "--limit", "0", code=2)
-        self.call("priors", "--root", str(self.root / "absent"), code=2)
+        self.assertEqual(self.call("decide", "search", "unrelated"), "No matching decisions.\n")
+        self.call("decide", "search", "--limit", "0", code=2)
+        self.call("decide", "search", "--root", str(self.root / "absent"), code=2)
         path.write_text("broken")
-        self.call("priors", code=2)
+        self.call("decide", "search", code=2)
 
     def test_priors_supersedes_filtering(self):
         self.decide("old")
@@ -96,7 +96,7 @@ class TestDecisionsBrief(LedgerTestCase):
         self.assertEqual([r["slug"] for r in report["results"]], ["new"])
         rows = self.priors("--include-superseded")["results"]
         self.assertEqual({r["slug"]: r["superseded_by"] for r in rows}, {"old": ["new"], "new": []})
-        self.assertIn("[superseded by new]", self.call("priors", "--include-superseded"))
+        self.assertIn("[superseded by new]", self.call("decide", "search", "--include-superseded"))
 
     def test_priors_tags_soft_and_strict(self):
         self.decide("alpha")
@@ -110,7 +110,7 @@ class TestDecisionsBrief(LedgerTestCase):
     def test_priors_cross_repo_scan_dir_and_exclude(self):
         other = self.root / "other"
         other.mkdir()
-        self.call("init", root=other)
+        self.call("setup", "init", root=other)
         self.decide("old")
         self.decide("new", "--supersedes", "old")
         self.decide("old", root=other, day="2026-12-13")
@@ -134,12 +134,12 @@ class TestDecisionsBrief(LedgerTestCase):
         fields, body = read(path)
         save(path, dict(fields, updated_at="2001-01-01T00:00:00+00:00"), body)
         self.open_run(ident="43")
-        self.call("handoff", "43", "--to", "qa", "--status", "blocked")
+        self.call("task", "handoff", "43", "--to", "qa", "--status", "blocked")
         other = self.root / "other"
         other.mkdir()
-        self.call("init", root=other)
+        self.call("setup", "init", root=other)
         self.decide("prior", title="隔离", root=other)
-        args = ("brief", "--item", "42", "--scan-dir", str(self.root))
+        args = ("next", "--brief", "--item", "42", "--scan-dir", str(self.root))
         result = json.loads(self.call(*args, "--json"))
         self.assertEqual(result["root"], str(self.root))
         self.assertEqual(result["item"]["done_means"], "分支隔离")
@@ -150,7 +150,7 @@ class TestDecisionsBrief(LedgerTestCase):
         context = json.loads(self.call(*args, "extra", "--root", str(other), "--json"))
         self.assertEqual(context["priors"]["query"], "extra work 分支隔离")
         self.assertEqual(context["priors"]["roots"], [str(self.root), str(other)])
-        with patch("agent_charter.cli_inspect.root_at", side_effect=lambda root: root_at(root or self.root)):
+        with patch("agent_charter.engine.router.root_at", side_effect=lambda root: root_at(root or self.root)):
             stream = io.StringIO()
             with redirect_stdout(stream):
                 self.assertEqual(main([*args, "--json"]), 0)
@@ -169,10 +169,10 @@ class TestDecisionsBrief(LedgerTestCase):
                     for p in self.root.rglob("*")}
 
         before = snapshot()
-        with patch("agent_charter.cli.fcntl.flock") as lock:
-            self.call("brief", "--item", "missing", code=2)
-            self.call("brief", "--item", "42")
-            self.call("brief", "--json")
-            self.call("priors", "--json")
+        with patch("agent_charter.store.ledger.fcntl.flock") as lock:
+            self.call("next", "--brief", "--item", "missing", code=2)
+            self.call("next", "--brief", "--item", "42")
+            self.call("next", "--brief", "--json")
+            self.call("decide", "search", "--json")
             lock.assert_not_called()
         self.assertEqual(before, snapshot())

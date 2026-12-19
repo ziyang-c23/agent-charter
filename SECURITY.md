@@ -14,8 +14,6 @@ Do not put secrets in command arguments, logs, issues or screenshots.
 
 Review user configuration and includes before enabling integrations.
 Command notifications run local programs. Webhooks send data outside the host.
-Account checks can contact providers and incur charges.
-Limit gateway access to authenticated clients on a trusted network.
 If a send result is uncertain, reconcile the receipt before retrying.
 
 ## Report a vulnerability

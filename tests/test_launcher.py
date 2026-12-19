@@ -5,7 +5,7 @@ import tempfile
 import unittest
 
 from agent_charter import __version__
-from agent_charter.foundation.contracts.projection import timestamp
+from agent_charter.core.timestamps import parse_timestamp as timestamp
 
 BIN = Path(__file__).resolve().parents[1] / "bin"
 

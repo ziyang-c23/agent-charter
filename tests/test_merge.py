@@ -6,8 +6,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from agent_charter.workflow.git.cli import main
-from agent_charter.workflow.git.merge import git as run_git
+from agent_charter.cli.git import main
+from agent_charter.engine.merge import git as run_git
 
 
 class MergeTests(unittest.TestCase):
@@ -33,16 +33,16 @@ class MergeTests(unittest.TestCase):
 
     def run_merge(self, *flags):
         with patch("pathlib.Path.cwd", return_value=self.root):
-            return main(["merge-main", "--item", "42", "--branch", "topic", *flags])
+            return main(["merge", "--item", "42", "--branch", "topic", *flags])
 
     def test_auto_source_and_ledger_from_linked_tree(self):
         linked = self.base / "outside/other-name"
         self.git("worktree", "add", str(linked), "topic")
         (linked.parent / ".charter").mkdir()
         (self.host / ".charter").mkdir()
-        args = ["merge-main", "--item", "item42", "--dry-run"]
-        with patch("pathlib.Path.cwd", return_value=linked), patch("agent_charter.workflow.git.merge.verify") as verify, \
-                patch("agent_charter.workflow.git.merge.check", return_value=0):
+        args = ["merge", "--item", "item42", "--dry-run"]
+        with patch("pathlib.Path.cwd", return_value=linked), patch("agent_charter.engine.merge.verify") as verify, \
+                patch("agent_charter.engine.merge.check", return_value=0):
             self.assertEqual(main(args), 0)
             verify.assert_called_once_with(self.host, "item42", self.sha, "sdk")
             (self.root / ".charter").mkdir()
@@ -51,7 +51,7 @@ class MergeTests(unittest.TestCase):
             verify.assert_called_with(self.root, "item42", self.sha, None)
 
     def test_ledger_selection_fails_closed(self):
-        with patch("agent_charter.workflow.git.merge.verify") as verify, patch("agent_charter.workflow.git.merge.check", return_value=0):
+        with patch("agent_charter.engine.merge.verify") as verify, patch("agent_charter.engine.merge.check", return_value=0):
             def blocked():
                 with patch("sys.stderr", new_callable=io.StringIO) as errors:
                     self.assertEqual(self.run_merge("--dry-run"), 1)
@@ -80,10 +80,10 @@ class MergeTests(unittest.TestCase):
         (self.host / ".charter").mkdir()
         detached = self.base / "detached"
         self.git("worktree", "add", "--detach", str(detached), "topic")
-        with patch("agent_charter.workflow.git.merge.verify") as verify, patch("agent_charter.workflow.git.merge.check", return_value=0):
+        with patch("agent_charter.engine.merge.verify") as verify, patch("agent_charter.engine.merge.check", return_value=0):
             for cwd in (self.root, detached):
                 with patch("pathlib.Path.cwd", return_value=cwd):
-                    args = ["merge-main", "--item", "42", "--dry-run"]
+                    args = ["merge", "--item", "42", "--dry-run"]
                     self.assertEqual(main(args), 1)
                     verify.assert_not_called()
                     self.assertEqual(main([*args, "--branch", "topic"]), 0)
@@ -92,7 +92,7 @@ class MergeTests(unittest.TestCase):
 
     def test_gate(self):
         (self.host / ".charter").mkdir()
-        with patch("agent_charter.workflow.git.merge.verify") as verify, patch("agent_charter.workflow.git.merge.check", return_value=0) as check:
+        with patch("agent_charter.engine.merge.verify") as verify, patch("agent_charter.engine.merge.check", return_value=0) as check:
             original = self.git("rev-parse", "HEAD")
             self.assertEqual(self.run_merge("--dry-run"), 0)
             self.assertEqual(self.git("rev-parse", "HEAD"), original)
@@ -118,7 +118,7 @@ class MergeTests(unittest.TestCase):
         (self.root / ".git/info/exclude").write_text(".charter/\n")
         charter = os.environ["CHARTER_BIN"]
         for member in ("dev", "qa"):
-            subprocess.run([charter, "member", "add", member, "--name", member, "--role", "test"],
+            subprocess.run([charter, "team", "add", member, "--name", member, "--role", "test"],
                            cwd=self.root, check=True)
         path = base / "runs/2026-12-16-item42.md"
         record = dict(id="item42", owner="dev", author="dev", reviewer="qa", status="active",
@@ -129,7 +129,7 @@ class MergeTests(unittest.TestCase):
             fields = {**record, **changes}
             path.write_text("---\n" + "".join(f"{k}: {v}\n" for k, v in fields.items()) + "---\n")
 
-        with patch("agent_charter.workflow.git.merge.check", return_value=0):
+        with patch("agent_charter.engine.merge.check", return_value=0):
             self.assertNotEqual(self.run_merge("--dry-run"), 0)
             for changes in (dict(review="reject"), dict(reviewer="dev"), dict(id="item99"),
                             dict(reviewer_model="gpt-5"), dict(author_model="codex-openai"),
@@ -139,8 +139,10 @@ class MergeTests(unittest.TestCase):
             write()
             self.assertEqual(self.run_merge("--dry-run"), 0)
             self.assertNotEqual(self.run_merge("--dry-run", "--subrepo", self.root.name), 0)
-            write(reviewed_subrepo_commits=self.root.name + "=" + self.sha)
-            self.assertEqual(self.run_merge("--dry-run", "--subrepo", self.root.name), 0)
+            import json
+            write(reviewed_subrepo_commits=self.root.name + "=" + self.sha,
+                  reviewed_subrepo_trees=json.dumps({self.root.name: self.git("rev-parse", self.sha+"^{tree}")}))
+            self.assertNotEqual(self.run_merge("--dry-run", "--subrepo", self.root.name), 0)
             base.rename(self.host / ".charter")
             self.assertEqual(self.run_merge("--dry-run"), 0)
             self.assertEqual(self.run_merge("--dry-run", "--charter-root", str(self.host),
@@ -149,6 +151,10 @@ class MergeTests(unittest.TestCase):
         self.git("commit", "--allow-empty", "-m", "advance trunk")
         self.assertEqual(self.run_merge("--verify-cmd", "git rev-parse --verify HEAD^2"), 0)
         self.assertEqual(self.git("rev-parse", "HEAD^2"), self.sha)
+        message = self.git("log", "-1", "--format=%B")
+        for trailer in ("Charter-Task: item42", "Charter-Reviewed-By: qa",
+                        "Charter-Models: gpt-6.3-astra, gemini-4-neon"):
+            self.assertIn(trailer, message)
 
     def diverge(self, conflict=False):
         (self.host / ".charter").mkdir()
@@ -162,13 +168,13 @@ class MergeTests(unittest.TestCase):
         self.git("config", "charter.worktreeRoot", str(self.base / "allowed"))
         return self.git("rev-parse", "main")
 
-    @patch("agent_charter.workflow.git.merge.verify")
+    @patch("agent_charter.engine.merge.verify")
     def test_divergent_candidate_and_preview(self, verify):
         base = self.diverge()
         refs = self.git("show-ref")
         trees = self.git("worktree", "list")
         with patch("pathlib.Path.cwd", return_value=self.root):
-            self.assertEqual(main(["merge-check", "--branch", "topic"]), 0)
+            self.assertEqual(main(["merge", "--check", "--branch", "topic"]), 0)
         verify.assert_not_called()
         self.assertEqual(self.run_merge("--dry-run", "--verify-cmd", "exit 3"), 0)
         self.assertEqual(self.git("show-ref"), refs)
@@ -186,19 +192,19 @@ class MergeTests(unittest.TestCase):
             self.assertEqual(call.args, (self.host, "42", self.sha, "sdk"))
         self.assertEqual(self.run_merge(), 1)
 
-    @patch("agent_charter.workflow.git.merge.verify")
+    @patch("agent_charter.engine.merge.verify")
     def test_conflict_is_read_only(self, verify):
         self.diverge(conflict=True)
         refs = self.git("show-ref")
         trees = self.git("worktree", "list")
         with patch("pathlib.Path.cwd", return_value=self.root):
-            self.assertEqual(main(["merge-check", "--branch", "topic"]), 1)
+            self.assertEqual(main(["merge", "--check", "--branch", "topic"]), 1)
         self.assertEqual(self.run_merge(), 1)
         self.assertEqual(self.git("show-ref"), refs)
         self.assertEqual(self.git("worktree", "list"), trees)
         self.assertFalse(self.git("status", "--porcelain"))
 
-    @patch("agent_charter.workflow.git.merge.verify")
+    @patch("agent_charter.engine.merge.verify")
     def test_failed_checks_and_drift_leave_no_worktree(self, verify):
         base = self.diverge()
         trees = self.git("worktree", "list")
@@ -209,7 +215,7 @@ class MergeTests(unittest.TestCase):
                 self.assertEqual(self.git("rev-parse", "main"), base)
                 self.assertEqual(self.git("worktree", "list"), trees)
 
-    @patch("agent_charter.workflow.git.merge.verify")
+    @patch("agent_charter.engine.merge.verify")
     def test_candidate_exception_cleanup_and_lock(self, verify):
         import fcntl
         base = self.diverge()
@@ -225,15 +231,15 @@ class MergeTests(unittest.TestCase):
                 raise KeyboardInterrupt
             return run_git(root, *args)
 
-        with patch("agent_charter.workflow.git.merge.git", side_effect=interrupt), patch("pathlib.Path.cwd", return_value=linked):
+        with patch("agent_charter.store.git.merge.git", side_effect=interrupt), patch("pathlib.Path.cwd", return_value=linked):
             with self.assertRaises(KeyboardInterrupt):
-                main(["merge-main", "--item", "42"])
+                main(["merge", "--item", "42"])
         self.assertEqual(self.git("worktree", "list"), trees)
         self.assertEqual(self.git("rev-parse", "main"), base)
         with lock.open() as other:
             fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
-    @patch("agent_charter.workflow.git.merge.verify")
+    @patch("agent_charter.engine.merge.verify")
     def test_fast_forward_verifies_detached_source(self, verify):
         (self.host / ".charter").mkdir()
         base = self.git("rev-parse", "main")
@@ -243,7 +249,7 @@ class MergeTests(unittest.TestCase):
         self.assertEqual(self.run_merge("--verify-cmd", cmd), 0)
         self.assertEqual(self.git("rev-parse", "main"), self.sha)
 
-    @patch("agent_charter.workflow.git.merge.verify")
+    @patch("agent_charter.engine.merge.verify")
     def test_rejected_hook_and_revoked_review(self, verify):
         base = self.diverge()
         hooks = self.base / "reject"
@@ -260,7 +266,7 @@ class MergeTests(unittest.TestCase):
         self.assertEqual(self.git("worktree", "list"), trees)
         self.assertEqual(self.git("rev-parse", "main"), base)
 
-    @patch("agent_charter.workflow.git.merge.verify")
+    @patch("agent_charter.engine.merge.verify")
     def test_concurrent_merges_recompute_main(self, verify):
         from concurrent.futures import ThreadPoolExecutor
         from threading import Barrier
@@ -272,7 +278,7 @@ class MergeTests(unittest.TestCase):
 
         def promote(branch):
             start.wait(timeout=10)
-            return main(["merge-main", "--branch", branch, "--item", "42" if branch == "topic" else "43"])
+            return main(["merge", "--branch", branch, "--item", "42" if branch == "topic" else "43"])
 
         with patch("pathlib.Path.cwd", return_value=self.root), ThreadPoolExecutor(2) as pool:
             self.assertEqual(list(pool.map(promote, ("topic", "other"))), [0, 0])

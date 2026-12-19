@@ -9,7 +9,7 @@ select_python() {
             *) continue ;;
         esac
         [ -x "$candidate" ] || continue
-        # Leave stdin untouched for charter model and for the app sync archive.
+        # Leave standard input untouched for the selected command.
         supported=$("$candidate" -I -S -c 'import sys; print(sys.version_info >= (3, 11))' </dev/null) || continue
         if [ "$supported" = True ]; then
             printf '%s\n' "$candidate"

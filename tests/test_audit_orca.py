@@ -5,10 +5,11 @@ import subprocess
 from datetime import datetime
 from threading import Event
 from unittest.mock import patch
-from agent_charter.integrations import orca
-from agent_charter.workflow.ledger import runs
-from agent_charter.workflow.ledger.gates import worktrees
-from agent_charter.workflow.ledger.context import WorkspaceContext
+from agent_charter.adapters import orca
+from agent_charter.engine import task as runs
+from agent_charter.store import ledger
+from agent_charter.engine.gates import worktrees
+from agent_charter.engine.context import WorkspaceContext
 
 from _harness import LedgerTestCase
 
@@ -36,7 +37,7 @@ class TestAuditOrca(LedgerTestCase):
         self.assertEqual(check([link], title="work（父单 43）"), "WARN")
         self.assertEqual(check([dict(link, kind="url")]), "WARN")
         self.assertEqual(check([link], bot="Other", code=0), "WARN")
-        self.call("close", "42", *self.internal_read, "--summary", "done", "--evidence", "read")
+        self.call("task", "close", "42", *self.internal_read, "--summary", "done", "--evidence", "read")
         self.assertEqual(check([link]), "WARN")
 
     def test_board(self):
@@ -45,7 +46,7 @@ class TestAuditOrca(LedgerTestCase):
         expected = board.read_bytes()
         board.write_text("stale")
         self.assertEqual(self.report(1)["checks"]["R5"]["status"],"FAIL")
-        self.call("board")
+        self.call("next", "--board")
         self.assertEqual(board.read_bytes(),expected)
 
     def test_shell(self):
@@ -53,7 +54,7 @@ class TestAuditOrca(LedgerTestCase):
         self.assertEqual(self.report(1)["checks"]["R1"]["status"],"FAIL")
 
     def test_leaks(self):
-        self.call("log","--bot","bot","entry")
+        self.call("task", "log","--bot","bot","entry")
         path = next((self.base/"journal").rglob("*.md"))
         tokens = [prefix + "a"*24 for prefix in ["sk-","ghp_","glpat-","github_pat_","xoxb-","password="]]
         tokens += ["AKIA"+"X"*16, "-----BEGIN "+"OPENSSH PRIVATE KEY-----"]
@@ -189,7 +190,7 @@ class TestAuditOrca(LedgerTestCase):
         for name in ("alpha", "beta"):
             self.root = parent / name
             self.root.mkdir()
-            self.call("init")
+            self.call("setup", "init")
         self.start()
         pages = self.bot_pages("first", "second", pages={
             ("first", None): self.orca_page([dict(number=1, uid="one", title="alpha")], "next"),
@@ -231,11 +232,11 @@ class TestAuditOrca(LedgerTestCase):
         for name in ("alpha", "beta"):
             self.root = parent / name
             self.root.mkdir()
-            self.call("init")
+            self.call("setup", "init")
             self.add("shared", "--orca-bot", "Shared")
         self.add("project", "--orca-bot", "Project-Builder")
         self.add("generic", "--orca-bot", "Hub-Coordinator")
-        self.call("member","set","generic","--role","coordinator")
+        self.call("team","set","generic","--role","coordinator")
         items = [dict(number=10, botName="project-builder", title="alpha", owner=dict(name="Other")),
                  dict(number=11, botName="Shared", description="alpha"),
                  dict(number=12, botName="Shared"),
@@ -258,11 +259,11 @@ class TestAuditOrca(LedgerTestCase):
         for name, ident in (("alpha", "42"), ("beta", "99")):
             self.root = parent / name
             self.root.mkdir()
-            self.call("init")
+            self.call("setup", "init")
             self.open_run(ident=ident)
         path = next((self.root/".charter"/"runs").glob("*.md"))
         path.write_text(path.read_text().replace("source: manual", 'source: "orca:43"'))
-        self.call("close", "99", *self.internal_read, "--summary", "done", "--evidence", "tests")
+        self.call("task", "close", "99", *self.internal_read, "--summary", "done", "--evidence", "tests")
         args = ("check", "--scan-dir", str(parent), "--orca-sync", "--strict-orca")
         items = [dict(number=n, title="unrelated") for n in (42, 43)]
         with patch.object(orca, "lookup", return_value=dict(items=items)) as lookup:
@@ -404,7 +405,7 @@ class TestAuditOrca(LedgerTestCase):
         self.root = parent/"alpha-lib"
         self.root.mkdir()
         self.base = self.root/".charter"
-        self.call("init")
+        self.call("setup", "init")
         (parent/"beta-app"/".git").mkdir(parents=True)
         foreign = [dict(number=1, title="Update beta-app report"),
                    dict(number=2, description="~/worktrees/external/new")]
@@ -427,7 +428,7 @@ class TestAuditOrca(LedgerTestCase):
             self.assertIn("WARN R4 item4", self.call("check", "--orca-sync", code=1))
 
     def test_orca_unavailable(self):
-        from agent_charter.workflow.ledger import gates
+        from agent_charter.engine import gates
         with patch.dict(os.environ, PATH=str(self.root), ORCA_CLI_COMMAND="missing-orca"):
             with patch.object(gates, "worktrees", return_value=("SKIP", [])):
                 self.assertTrue(self.report(0, "--orca-sync")["warnings"])
@@ -456,7 +457,7 @@ class TestAuditOrca(LedgerTestCase):
             os.utime(wt / ".git", (1, 1))
         orphan = self.root / "wip/item420"
         self.assertEqual(worktrees(WorkspaceContext(self.base)), ("FAIL", [str(orphan)]))
-        self.call("handoff", "42", "--to", "qa", "--status", "in_review")
+        self.call("task", "handoff", "42", "--to", "qa", "--status", "in_review")
         self.assertEqual(worktrees(WorkspaceContext(self.base)), ("FAIL", [str(orphan)]))
         self.finish("--exempt", "no code")
         self.assertEqual(len(worktrees(WorkspaceContext(self.base))[1]), 3)
@@ -467,42 +468,42 @@ class TestAuditOrca(LedgerTestCase):
         self.start()
         run = next((self.base/"runs").iterdir())
         original = run.read_bytes()
-        with patch("agent_charter.cli_write.journal", side_effect=OSError("disk error")):
-            self.call("close","42",*self.internal_read, "--summary","done","--evidence","test",code=2)
+        with patch("agent_charter.cli.write.journal", side_effect=OSError("disk error")):
+            self.call("task", "close","42",*self.internal_read, "--summary","done","--evidence","test",code=2)
         self.assertEqual(original,run.read_bytes())
         self.report()
 
     def test_identifier_suffix(self):
-        self.call("start","nested-item42","--owner","bot","--title","other")
+        self.call("task", "start","nested-item42","--owner","bot","--title","other")
         self.start()
-        self.call("log","42","message","--bot","bot")
+        self.call("task", "log","42","message","--bot","bot")
         self.report()
 
     def test_broken_closed_schema(self):
         self.start()
-        self.call("close","42",*self.internal_read, "--summary","done","--evidence","test")
+        self.call("task", "close","42",*self.internal_read, "--summary","done","--evidence","test")
         path = next((self.base/"runs").iterdir())
         path.write_text(path.read_text().replace("- Evidence: test","- Evidence: "))
         self.assertEqual(self.report(1)["checks"]["R1"]["status"],"FAIL")
 
     def test_missing_ledger_checks(self):
         missing = str(self.root/"missing")
-        self.call("stale", "--root", missing, code=2)
+        self.call("next", "--stale", "--root", missing, code=2)
         self.assertIn(missing, self.call("check", "--root", missing, code=2))
 
     def test_stale_missing_ledger(self):
-        output = self.call("stale", "--root", str(self.root/"missing"), "--fail-on-stale", code=2)
+        output = self.call("next", "--stale", "--root", str(self.root/"missing"), "--fail-on-stale", code=2)
         self.assertIn("missing .charter/", output)
 
     def test_stale_invalid_ledger(self):
         self.start()
         next((self.base/"runs").iterdir()).write_text("broken frontmatter")
-        output = self.call("stale", "--json", "--fail-on-stale", code=2)
+        output = self.call("next", "--stale", "--json", "--fail-on-stale", code=2)
         self.assertIn("invalid frontmatter", output)
 
     def test_stale_io_error(self):
-        with patch.object(runs, "records", side_effect=FileExistsError("read error")):
-            self.assertIn("read error", self.call("stale", "--fail-on-stale", code=2))
+        with patch.object(ledger, "records", side_effect=FileExistsError("read error")):
+            self.assertIn("read error", self.call("next", "--stale", "--fail-on-stale", code=2))
 
     def test_multi_root(self):
         parent = self.root
@@ -510,31 +511,31 @@ class TestAuditOrca(LedgerTestCase):
         for name in ("beta", "alpha"):
             self.root = parent/name
             self.root.mkdir()
-            self.call("init")
+            self.call("setup", "init")
         roots = [str(parent/name) for name in ("alpha", "beta")]
         scan = ("--scan-dir", str(parent))
         explicit = ("--root", roots[0], "--root", roots[1])
         for cmd in ("check", "stale"):
             for flags in (scan, explicit, ("--root", roots[0] + "/.", *scan)):
-                out, _ = self.scan(cmd, *flags, "--json")
+                out, _ = self.scan(*(["check"] if cmd == "check" else ["next", "--stale"]), *flags, "--json")
                 repos = json.loads(out)["repositories"]
                 self.assertEqual([r["root"] for r in repos], roots)
                 self.assertEqual([r["exit_code"] for r in repos], [0, 0])
                 self.assertIn("checks" if cmd == "check" else "stale", repos[0])
-                out, _ = self.scan(cmd, *flags)
+                out, _ = self.scan(*(["check"] if cmd == "check" else ["next", "--stale"]), *flags)
                 self.assertLess(out.index(roots[0]), out.index(roots[1]))
-        self.scan("stale", *scan, "--fail-on-stale")
+        self.scan("next", "--stale", *scan, "--fail-on-stale")
         with patch.object(runs, "datetime", wraps=datetime) as clock:
             clock.now.return_value = datetime(2001, 1, 1)
             self.start()
-        self.scan("stale", *scan)
-        self.scan("stale", *scan, "--fail-on-stale", code=3)
+        self.scan("next", "--stale", *scan)
+        self.scan("next", "--stale", *scan, "--fail-on-stale", code=3)
         (self.root/".charter"/"BOARD.md").write_text("outdated")
         self.scan("check", *scan, code=1)
         bad = parent/"beta"/".charter"/"runs"
         bad.mkdir()
         (bad/"bad.md").write_text("broken")
-        for cmd in (("stale", "--fail-on-stale"), ("check",)):
+        for cmd in (("next", "--stale", "--fail-on-stale"), ("check",)):
             for flags, target in [(scan, roots[1]), (("--root", roots[0], "--root", str(parent/"missing")), "missing"),
                                   (("--scan-dir", str(parent/"absent")), "absent")]:
                 out, err = self.scan(*cmd, *flags, "--json", code=2)
@@ -545,10 +546,10 @@ class TestAuditOrca(LedgerTestCase):
     def test_multi_read_error(self):
         other = self.root/"other"
         other.mkdir()
-        self.call("init", root=other)
+        self.call("setup", "init", root=other)
         for command in ("check", "stale"):
-            with patch.object(runs, "records", side_effect=[PermissionError("denied"), {}]):
-                out, err = self.scan("--root", str(self.root), command, "--root", str(other),
+            with patch.object(ledger, "records", side_effect=[PermissionError("denied"), {}]):
+                out, err = self.scan("--root", str(self.root), *(["check"] if command == "check" else ["next", "--stale"]), "--root", str(other),
                                      "--json", code=2)
             self.assertIn("denied", err)
             self.assertIn(str(self.root), err)

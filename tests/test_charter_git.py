@@ -20,7 +20,7 @@ TARGETS = (".", "app", "app/tools/sdk", "library", "tools/cli", "group/tools/hel
 
 
 sys.path.insert(0, str(ROOT / "src"))
-from agent_charter.workflow.git.worktrees import location_issue
+from agent_charter.store.git.worktrees import location_issue
 
 
 class GuardCase(unittest.TestCase):
@@ -1055,7 +1055,7 @@ class TempPolicyTests(unittest.TestCase):
         self.stage(".gitignore", "README.md\n")
         _git(self.repo, "commit", "-qm", "Ignore tracked documentation", check=True)
         proc = subprocess.run(
-            [sys.executable, str(ROOT / "src/agent_charter/workflow/git/history.py"), "HEAD"],
+            [sys.executable, str(ROOT / "src/agent_charter/store/git/history.py"), "HEAD"],
             cwd=self.repo, stdin=subprocess.DEVNULL, env=dict(isolated_env(), HOME=str(home)), capture_output=True, text=True,
         )
         self.assertEqual(proc.returncode, 1)

@@ -4,7 +4,7 @@ from unittest.mock import patch
 
 from _harness import LedgerTestCase, read, save
 from agent_charter.cli import parser
-from agent_charter.integrations.orca import orca_bin
+from agent_charter.adapters.orca import orca_bin
 
 
 class GuidanceTest(LedgerTestCase):
@@ -35,7 +35,7 @@ class GuidanceTest(LedgerTestCase):
         self.assertTrue(data["readyExceptNotify"])
         self.assertEqual(data["blocking"], ["notify"])
         self.assertEqual(data["schemaVersion"], "charter.close.v1")
-        self.assertEqual(len(data["checks"]), 7)
+        self.assertEqual(len(data["checks"]), 8)
         self.assertEqual(data["reviewedFingerprints"],
                          dict(commit=sha, artifactSha256=self.digest, subrepoCommits={}))
         self.git("-c", "user.name=Test", "-c", "user.email=test@example.org",
@@ -66,20 +66,20 @@ class GuidanceTest(LedgerTestCase):
     def test_auto_blocked(self):
         self.team()
         self.sync_item("--owner", "bot", status="needs_you")
-        self.call("log", "42", "--bot", "bot", "still waiting")
-        args = ("stale", "--json", "--fail-on-stale")
+        self.call("task", "log", "42", "--bot", "bot", "still waiting")
+        args = ("next", "--stale", "--json", "--fail-on-stale")
         self.assertNotIn("autoBlocked", json.loads(self.call(*args)))
         report = json.loads(self.call(*args, "--include-auto-blocked"))
         self.assertEqual(report["stale"], [])
         self.assertEqual(report["autoBlocked"][0]["reason"], "needs_you")
-        self.call("handoff", "42", "--to", "qa", "--status", "blocked")
+        self.call("task", "handoff", "42", "--to", "qa", "--status", "blocked")
         self.assertEqual(json.loads(self.call(*args, "--include-auto-blocked"))["autoBlocked"], [])
 
     def test_single_target(self):
         other = self.root / "second"
         other.mkdir()
-        self.call("init", "--root", str(other), code=2)
-        self.call("member", "--root", str(other), "add", "--root", str(self.root),
+        self.call("setup", "init", "--root", str(other), code=2)
+        self.call("team", "--root", str(other), "add", "--root", str(self.root),
                   "qa", "--name", "QA", "--role", "review", code=2)
         self.assertEqual(self.roster(), [])
         self.assertFalse((other / ".charter").exists())
@@ -92,7 +92,7 @@ class GuidanceTest(LedgerTestCase):
         for ident in range(42, 48):
             self.open_run(ident=str(ident))
         before = self.snapshot()
-        with patch("agent_charter.integrations.orca.current_bot", return_value=([dict(number=91)], [])):
+        with patch("agent_charter.adapters.orca.current_bot", return_value=([dict(number=91)], [])):
             results = json.loads(self.call("next", "--json"))["actions"]
             self.assertEqual(len(results), 3)
             self.assertIn("item91", str(results))
@@ -115,9 +115,9 @@ class GuidanceTest(LedgerTestCase):
         self.add("bot", "--model", "gpt-5")
         self.add("qa", "--model", "gemini-4-pro")
         self.open_run("--require-review")
-        self.assertNotIn("{", self.call("brief", "--item", "42"))
+        self.assertNotIn("{", self.call("next", "--brief", "--item", "42"))
         args = ("next", "--scan-dir", str(self.root.parent), "--json", "--item", "42")
-        with patch("agent_charter.integrations.orca.current_bot", return_value=([], [])):
+        with patch("agent_charter.adapters.orca.current_bot", return_value=([], [])):
             output = self.call(*args)
             self.assertEqual(output, self.call(*args))
             action = json.loads(output)["actions"][0]
@@ -132,28 +132,27 @@ class GuidanceTest(LedgerTestCase):
     def test_stale_thresholds(self):
         self.team()
         self.open_run()
-        self.call("log", "42", "--bot", "bot", "old", "--date", "2000-01-01")
+        self.call("task", "log", "42", "--bot", "bot", "old", "--date", "2000-01-01")
         self.assertEqual(len(self.report()["checks"]["R7"]["details"]), 1)
         self.assertFalse(self.report(0, "--stale-minutes", "0")["warnings"])
-        self.call("handoff", "42", "--to", "qa", "--status", "blocked", "--date", "2000-01-01")
+        self.call("task", "handoff", "42", "--to", "qa", "--status", "blocked", "--date", "2000-01-01")
         old = self.report(0, "--stale-hours", "24")["warnings"]
         self.assertEqual(old, self.report(0, "--blocked-hours", "24")["warnings"])
         self.assertIn("stale", old[0])
         self.assertNotIn("stale", self.report(0, "--blocked-hours", "999999")["warnings"][0])
 
-    def test_next_prefers_complete_subrepo_over_short_primary(self):
+    def test_next_rejects_short_primary_even_with_complete_subrepo(self):
         path = self.team()
         self.open_run()
-        sha = "b" * 40
+        sha = self.subproject("lib")
         self.call(*self.approve, *self.models, "--subrepo-commit", "lib=" + sha)
         fields, body = read(path)
         save(path, dict(fields, reviewed_sha=self.init_repo()[:9]), body)
-        with patch("agent_charter.workflow.ledger.gates.linked_worktrees", return_value=["linked"]), \
-                patch("agent_charter.integrations.orca.current_bot", return_value=([], [])):
+        with patch("agent_charter.engine.gates.linked_worktrees", return_value=["linked"]), \
+                patch("agent_charter.adapters.orca.current_bot", return_value=([], [])):
             rows = json.loads(self.call("next", "--item", "42", "--json"))["actions"]
-        command = shlex.split(next(r["command"] for r in rows if r["action"] == "ready_to_merge"))
-        self.assertEqual(command[-4:], ["--subrepo", "lib", "--commit", sha])
-        self.call(*command[1:])
+        self.assertNotIn("ready_to_merge", {r["action"] for r in rows})
+        self.call("git", "verify-merge", "42", "--subrepo", "lib", "--commit", sha, code=2)
 
     def test_match_subrepo(self):
         path = self.team()
@@ -185,9 +184,9 @@ class GuidanceTest(LedgerTestCase):
         path = self.team()
         update = dict(created="2000-01-01", title="fixture", criteria="", cursor="e1",
                       remote_status="waiting", entries=[])
-        with patch("agent_charter.integrations.orca.fetch", return_value=update) as fetch:
-            self.call("sync", "orca", "item42", "--owner", "bot")
-            self.call("sync", "orca", "42")
+        with patch("agent_charter.adapters.orca.fetch", return_value=update) as fetch:
+            self.call("task", "sync", "orca", "item42", "--owner", "bot")
+            self.call("task", "sync", "orca", "42")
         self.assertEqual([c.args[0] for c in fetch.call_args_list], ["42", "42"])
         self.assertEqual(read(path)[0]["source"], "orca:42")
         self.assertEqual(len(list(path.parent.iterdir())), 1)
@@ -205,26 +204,13 @@ class GuidanceTest(LedgerTestCase):
         self.call("check", "--fix-safe", "--scan-dir", str(self.root.parent), code=2)
         self.call("check", "--fix-safe", "--root", str(self.root.parent), code=2)
 
-    def test_model_detail(self):
-        for args in (["model", "--json", "key", "create"],
-                     ["--root", str(self.root), "model", "key", "--json", "create"],
-                     ["model", "key", "create", "--json"]):
-            output, _ = self.scan(*args, code=2)
-            report = json.loads(output)
-            self.assertFalse(report["ok"])
-            self.assertEqual(report["error"], "invalid_arguments")
-            self.assertIn("--group", report["detail"])
-        output, _ = self.scan("model", "service", "save", "--api", "private-value", "--json", code=2)
-        self.assertIn("--api", output)
-        self.assertNotIn("private-value", output)
-
     def test_removed_precheck_and_empty_proof(self):
         self.call("check", "--precheck", code=2)
         self.team()
         self.open_run()
         self.call(*self.approve, *self.models)
         self.finish("--match-reviewed", code=2)
-        data = json.loads(self.call("close", "42", "--dry-run", "--json", code=1))
+        data = json.loads(self.call("task", "close", "42", "--dry-run", "--json", code=1))
         self.assertFalse(data["readyExceptNotify"])
         self.assertEqual(data["checks"]["summary_evidence"]["status"], "PENDING")
 
@@ -232,8 +218,8 @@ class GuidanceTest(LedgerTestCase):
         self.team()
         self.open_run()
         sha = self.init_repo()
-        self.call(*self.approve, *self.models, "--commit", "0" * len(sha))
-        self.assertIn("unknown commit", self.finish("--match-reviewed", code=2))
+        self.call(*self.approve, *self.models, "--commit", "0" * len(sha), code=2)
+        self.finish("--match-reviewed", code=2)
         self.call(*self.approve, *self.models, "--commit", sha)
         (self.root / "tracked").write_text("edited")
         self.assertIn("clean tracked", self.finish("--match-reviewed", code=2))
@@ -244,7 +230,7 @@ class GuidanceTest(LedgerTestCase):
     def test_repair_guidance_and_global_command(self):
         path = self.base / "BOARD.md"
         path.write_text("old")
-        with patch("agent_charter.integrations.orca.current_bot", return_value=([], ["incomplete lookup"])):
+        with patch("agent_charter.adapters.orca.current_bot", return_value=([], ["incomplete lookup"])):
             actions = json.loads(self.call("next", "--json"))["actions"]
             self.assertEqual(path.read_text(), "old")
             self.assertEqual(actions[0]["tier"], "write")

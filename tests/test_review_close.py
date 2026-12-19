@@ -1,9 +1,10 @@
 import json
+import fcntl
 from datetime import datetime, timedelta
 from unittest.mock import patch
-from agent_charter.integrations import orca
-from agent_charter.workflow.ledger import rules
-from agent_charter.workflow.ledger.store import read, save, section
+from agent_charter.adapters import orca
+from agent_charter.core import rules
+from agent_charter.store.ledger import read, save, section
 
 from _harness import LedgerTestCase
 
@@ -12,12 +13,12 @@ class TestReviewClose(LedgerTestCase):
     def test_review_models(self):
         path = self.team()
         self.open_run()
-        review = ("review", "42", "--by", "qa", "--verdict")
+        review = ("task", "review", "42", "--by", "qa", "--verdict")
         models = ("--author-model", "gpt-5", "--reviewer-model", "o3-mini")
         for flag in ("--author-model", "--reviewer-model", "--model-exempt"):
             self.call(*review, "pass", flag, " ", code=2)
         self.call(*review, "pass", "--model-exempt", code=2)
-        self.call(*review, "reject", *models, "--model-exempt", "limited access")
+        self.call(*review, "reject", "--finding", "S1:module:defect:fix error", *models, "--model-exempt", "limited access")
         fields, body = read(path)
         for key, value in (("author_model", "gpt-5"), ("reviewer_model", "o3-mini"),
                            ("model_exempt", "limited access")):
@@ -64,10 +65,10 @@ class TestReviewClose(LedgerTestCase):
     def test_recorded_self_review(self):
         path = self.team()
         self.open_run()
-        self.call("review", "42", "--by", "bot", "--verdict", "pass", "--model-exempt", "reason", code=2)
-        self.call("review", "42", "--by", "qa", "--verdict", "pass", *self.models)
+        self.call("task", "review", "42", "--by", "bot", "--verdict", "pass", "--model-exempt", "reason", code=2)
+        self.call("task", "review", "42", "--by", "qa", "--verdict", "pass", *self.models)
         path.write_text(path.read_text().replace("reviewer: qa", "reviewer: bot"))
-        self.call("board")
+        self.call("next", "--board")
         self.assertIn("self-review", str(self.report()["checks"]["R7"]["details"]))
         path.write_text(path.read_text().replace("review: pass", "review: pass\nmodel_exempt: allowed"))
         self.assertNotIn("self-review", str(self.report(0, "--all-history")["warnings"]))
@@ -77,12 +78,12 @@ class TestReviewClose(LedgerTestCase):
         self.open_run()
         sha = self.init_repo()
         today = str(datetime.now().date())
-        self.call("review", "42", "--by", "qa", "--verdict", "pass", "--commit", sha,
+        self.call("task", "review", "42", "--by", "qa", "--verdict", "pass", "--commit", sha,
                   "--model-exempt", "limited access",code=2)
         self.call(*self.approve,*self.models,"--commit",sha)
         self.finish("--commit", sha, "--date", today)
         path.write_text(path.read_text().replace("reviewer: qa", "reviewer: bot"))
-        self.call("board")
+        self.call("next", "--board")
         self.assertIn("self-review",str(self.report(0, "--all-history")["warnings"]))
         path.write_text(path.read_text().replace("reviewed_sha:", "old_sha:"))
         self.assertIn("missing reviewed_sha", str(self.report(1, "--all-history")["warnings"]))
@@ -95,26 +96,26 @@ class TestReviewClose(LedgerTestCase):
         self.finish(code=2)
         self.finish("--exempt", " ", code=2)
         for bot in ("bot", "unknown"):
-            self.call("review", "42", "--by", bot, "--verdict", "pass", code=2)
-        self.call("handoff", "42", "--to", "unknown", code=2)
-        self.call("handoff", "42", "--to", "qa", "--bot", "unknown", code=2)
-        self.call("handoff", "42", "--to", "qa", "--note", "please check")
+            self.call("task", "review", "42", "--by", bot, "--verdict", "pass", code=2)
+        self.call("task", "handoff", "42", "--to", "unknown", code=2)
+        self.call("task", "handoff", "42", "--to", "qa", "--bot", "unknown", code=2)
+        self.call("task", "handoff", "42", "--to", "qa", "--note", "please check")
         self.assertEqual(read(path)[0]["status"], "in_review")
         self.assertIn("please check", next((self.base/"journal"/"bot").glob("*.md")).read_text())
-        self.call("review", "42", "--by", "qa", "--verdict", "pass", *self.models)
+        self.call("task", "review", "42", "--by", "qa", "--verdict", "pass", *self.models)
         self.finish()
         self.assertEqual(read(path)[0]["review"], "pass")
-        self.call("handoff", "42", "--to", "qa", code=2)
-        self.call("review", "42", "--by", "qa", "--verdict", "reject", code=2)
+        self.call("task", "handoff", "42", "--to", "qa", code=2)
+        self.call("task", "review", "42", "--by", "qa", "--verdict", "reject", "--finding", "S1:module:defect:fix error", code=2)
         self.report()
 
     def test_rejection_and_exemption(self):
         path = self.team()
         self.open_run("--reviewer", "qa")
         for rounds, status in (("1", "active"), ("2", "blocked")):
-            self.call("handoff", "42", "--to", "qa")
+            self.call("task", "handoff", "42", "--to", "qa")
             self.assertEqual(read(path)[0]["review"], "pending")
-            self.call("review", "42", "--by", "qa", "--verdict", "reject", "--note", "fix")
+            self.call("task", "review", "42", "--by", "qa", "--verdict", "reject", "--finding", "S1:module:defect:fix error", "--note", "fix")
             fields, body = read(path)
             self.assertEqual((fields["reject_rounds"], fields["status"], fields["review"]), (rounds, status, "reject"))
             self.assertNotIn("assignee", fields)
@@ -132,20 +133,20 @@ class TestReviewClose(LedgerTestCase):
         path = self.team()
         self.open_run("--branch", "feat/a", "--lock", "main, :8080,", "--lock", "main")
         self.assertEqual(read(path)[0]["locks"], "main,:8080")
-        self.call("handoff", "42", "--to", "qa", "--status", "blocked")
+        self.call("task", "handoff", "42", "--to", "qa", "--status", "blocked")
         for flag, resource in (("--branch", "feat/a"), ("--lock", ":8080")):
             error = self.open_run(flag, resource, ident="43", code=2)
             self.assertIn("item42", error)
             self.assertIn(resource, error)
         self.open_run(ident="43")
-        self.call("handoff", "43", "--to", "qa", "--lock", "free,main", code=2)
+        self.call("task", "handoff", "43", "--to", "qa", "--lock", "free,main", code=2)
         other = path.with_name("2026-12-12-item43.md")
         other.write_text(other.read_text().replace("status: active", "status: active\nbranch: feat/a\nlocks: main"))
         details = str(self.report(1)["checks"]["R1"]["details"])
         for token in ("feat/a", "main", "item42", "item43"):
             self.assertIn(token, details)
         self.finish("--exempt", "read only")
-        self.call("handoff", "43", "--to", "qa", "--lock", "main", "--lock", ":8080")
+        self.call("task", "handoff", "43", "--to", "qa", "--lock", "main", "--lock", ":8080")
         self.report()
 
     def test_collaboration_schema(self):
@@ -185,15 +186,17 @@ class TestReviewClose(LedgerTestCase):
         path = self.team()
         self.start()
         sha = self.init_repo()
-        args = ("review", "42", "--by", "qa", "--verdict", "pass", "--commit")
+        args = ("task", "review", "42", "--by", "qa", "--verdict", "pass", "--commit")
         for bad in ("HEAD", "abcdef", "not-a-sha"):
             self.call(*args, bad, code=2)
-        self.call(*args, "  " + sha[:7].upper() + " ", "--author-model", "gpt-5", "--reviewer-model", "claude-opus-5-5")
-        self.assertEqual(read(path)[0]["reviewed_sha"], sha[:7].upper())
+        for bad in (sha[:7], sha[:39], sha + "a"*24):
+            self.call(*args, bad, *self.models, code=2)
+        self.call(*args, sha.upper(), *self.models)
+        self.assertEqual(read(path)[0]["reviewed_sha"], sha)
         self.assertNotIn("WARN", self.finish("--commit", sha.upper()))
         self.assertEqual(read(path)[0]["commit"], sha)
         self.assertTrue(rules.review_matches(sha, sha.upper()))
-        self.assertTrue(rules.review_matches(sha, sha[:7]))
+        self.assertFalse(rules.review_matches(sha, sha[:7]))
         self.assertFalse(rules.review_matches(sha, sha[:6]))
 
     def test_review_sha_mismatch(self):
@@ -201,11 +204,14 @@ class TestReviewClose(LedgerTestCase):
         self.start()
         sha = self.init_repo()
         other = ("b" if sha[0] == "a" else "a") + sha[1:]
-        self.call("review", "42", "--by", "qa", "--verdict", "pass", "--commit", other, *self.models)
+        self.call("task", "review", "42", "--by", "qa", "--verdict", "pass", "--commit", other, *self.models, code=2)
+        self.call(*self.approve, *self.models, "--commit", sha)
+        fields, body = read(path)
+        save(path, dict(fields, reviewed_sha=other), body)
         before = self.snapshot()
-        strict = self.finish("--commit", sha[:8], code=2)
+        strict = self.finish("--commit", sha, code=2)
         self.assertEqual(self.snapshot(), before)
-        default = self.finish("--commit", sha[:8], code=2)
+        default = self.finish("--commit", sha, code=2)
         self.assertEqual(self.snapshot(), before)
         self.assertIn("ERROR", strict)
         for output in (strict, default):
@@ -224,15 +230,16 @@ class TestReviewClose(LedgerTestCase):
         sha = self.init_repo()
         self.assertIn("independent", self.finish("--commit", sha, code=2))
         self.finish("--commit", sha, "--exempt", " ", code=2)
-        review = ("review", "42", "--by", "qa", "--verdict")
-        self.call(*review, "reject", "--commit", sha)
+        review = ("task", "review", "42", "--by", "qa", "--verdict")
+        self.call(*review, "reject", "--finding", "S1:module:defect:fix error", "--commit", sha)
         self.finish("--commit", sha, code=2)
         self.call(*review, "pass", *self.models)
         self.assertNotIn("reviewed_sha", read(path)[0])
         self.assertIn("reviewed_sha", self.finish("--commit", sha, code=2))
         self.call(*review, "pass", "--commit", sha.upper(), "--author-model", "gpt-5", "--reviewer-model", "claude-opus-5-5")
         self.finish("--commit", sha[:6], code=2)
-        self.finish("--commit", sha[:7])
+        self.finish("--commit", sha[:7], code=2)
+        self.finish("--commit", sha)
 
     def test_recent_review_audit(self):
         path = self.team()
@@ -245,18 +252,18 @@ class TestReviewClose(LedgerTestCase):
         path.write_text(original.replace("- Exempt: approved", "- Exempt: "))
         self.assertIn("missing reviewed_sha", str(self.report(0, "--all-history")["warnings"]))
         for days, reviewed, warning in [(0, "", "missing"), (6, "abcdef0123456789", "differs"),
-                                         (8, "", None), (0, sha[:7].upper(), None)]:
+                                         (8, "", None), (0, sha[:7].upper(), "differs")]:
             fields = ("review: pass\nreviewer: qa\nauthor_model: gpt-5\n"
                       "reviewer_model: claude-opus-5-5\nreviewed_sha: " + reviewed)
             path.write_text(original.replace("review: exempt", fields)
                             .replace(f'closed_at: "{today}"', f'closed_at: "{today - timedelta(days=days)}"'))
-            self.call("board")
+            self.call("next", "--board")
             mismatch = int(reviewed.lower() != sha)  # No cutover configured: W4 remains strict.
             warnings = self.report(mismatch, "--all-history")["warnings"]
             if warning:
                 for part in ("item42", "reviewed_sha", warning):
                     self.assertIn(part, str(warnings))
-                historical = str(today - timedelta(days=days)) < rules.NOTIFY_GATE_SINCE
+                historical = False
                 self.assertEqual("WARN" in self.call("check",code=mismatch), not historical)
             else:
                 self.assertFalse(warnings)
@@ -271,7 +278,7 @@ class TestReviewClose(LedgerTestCase):
         for bad in ("f"*40, "HEAD", self.git("rev-parse", "HEAD^{tree}")):
             self.finish("--commit", bad, code=2)
             self.assertEqual(self.snapshot(), before)
-        self.assertNotIn("WARN", self.finish("--commit", sha[:10], "--exempt", "approved"))
+        self.assertNotIn("WARN", self.finish("--commit", sha, "--exempt", "approved"))
         path = next((self.base/"runs").iterdir())
         fields, body = read(path)
         self.assertEqual(fields["commit"], sha)
@@ -368,26 +375,27 @@ class TestReviewClose(LedgerTestCase):
         self.team()
         self.open_run()
         before = self.snapshot()
-        with patch("fcntl.flock", side_effect=AssertionError):
-            report = json.loads(self.call("close", "42", "--dry-run", "--json", "--artifact-sha256", self.digest, code=1))
-        self.assertEqual(set(report), {"ok", "source", "blocking", "warnings", "checks",
+        with patch("fcntl.flock") as lock:
+            report = json.loads(self.call("task", "close", "42", "--dry-run", "--json", "--artifact-sha256", self.digest, code=1))
+        self.assertEqual(lock.call_args.args[1], fcntl.LOCK_SH | fcntl.LOCK_NB)
+        self.assertEqual(set(report), {"preflightOk", "readOnly", "authorized", "pending", "readyToClose", "integration", "ok", "source", "blocking", "warnings", "checks",
                                        "readyExceptNotify", "schemaVersion", "reviewedFingerprints"})
         self.assertFalse(report["ok"])
         self.assertEqual(set(report["blocking"]), {"review", "cross_family", "fingerprint", "notify"})
         self.assertEqual(report["checks"]["summary_evidence"]["status"], "PENDING")
         self.assertEqual(before, self.snapshot())
-        self.call("close", "42", "--dry-run", "--root", str(self.root/"missing"), code=2)
-        self.call("close", "404", "--dry-run", code=1)
+        self.call("task", "close", "42", "--dry-run", "--root", str(self.root/"missing"), code=2)
+        self.call("task", "close", "404", "--dry-run", code=1)
 
     def test_preflight_advisories(self):
         self.init_repo()
         self.git("worktree", "add", "-q", "-b", "wip/item42-demo", str(self.root/"linked"))
         (self.root/"tracked").write_text("dirty")
         self.team()
-        self.call("member", "set", "qa", "--model", "gpt-5")
+        self.call("team", "set", "qa", "--model", "gpt-5")
         self.open_run()
         self.call(*self.approve, *self.models)
-        args = ("close", "42", "--notify-exempt", "内部子单")
+        args = ("task", "close", "42", "--notify-exempt", "内部子单")
         before = self.snapshot()
         data = json.loads(self.call(*args, "--dry-run", "--json"))
         self.assertTrue(data["ok"])
@@ -402,7 +410,7 @@ class TestReviewClose(LedgerTestCase):
         path = self.team()
         self.sync_item("--owner", "bot", "--author", "qa", "--reviewer", "bot", "--require-review")
         with patch.object(orca, "fetch") as fetch:
-            self.call("sync", "orca", "42", "--author", "qa", code=2)
+            self.call("task", "sync", "orca", "42", "--author", "qa", code=2)
             fetch.assert_not_called()
         before = self.snapshot()
         self.sync_item(status="canceled", cursor="e3")
@@ -432,7 +440,7 @@ class TestReviewClose(LedgerTestCase):
                         orca, "fetch", return_value=dict(remote_status=state, cursor="e3")):
                     for flags in ((), ("--touch",), ("--watchdog", fields["updated_at"])):
                         with self.subTest(status=status, remote=state, flags=flags):
-                            result = json.loads(self.call("sync", "orca", "42", *flags))
+                            result = json.loads(self.call("task", "sync", "orca", "42", *flags))
                             self.assertEqual(result, dict(action="remote_closed_ledger_open", item="item42",
                                 root=str(self.root), status=status, remote_status=state))
                             self.assertEqual(before, self.snapshot())
@@ -441,9 +449,9 @@ class TestReviewClose(LedgerTestCase):
         self.sync_item(status="waiting", cursor="e3")
         verify("blocked")
         for _ in range(2):
-            self.call("handoff", "42", "--to", "qa")
+            self.call("task", "handoff", "42", "--to", "qa")
             verify("in_review")
-            self.call("review", "42", "--by", "qa", "--verdict", "reject", "--note", "fix")
+            self.call("task", "review", "42", "--by", "qa", "--verdict", "reject", "--finding", "S1:module:defect:fix error", "--note", "fix")
         verify("blocked")
         fields = read(path)[0]
         self.assertEqual((fields["review"], fields["reject_rounds"]), ("reject", "2"))
@@ -460,7 +468,7 @@ class TestReviewClose(LedgerTestCase):
         stamp = fields.pop("notified_at")
         receipt = fields.pop("notify_receipt")
         save(path, fields, body)
-        self.assertEqual(self.report()["checks"]["R10"]["status"], "PASS")
+        self.assertEqual(self.report(1)["checks"]["R10"]["status"], "FAIL")
         valid = dict(notify_receipt=receipt, notified_at=stamp)
         for changes, text in [
             (dict(closed_at="2026-12-16"), body), (dict(notified_at=stamp), body),
@@ -475,12 +483,12 @@ class TestReviewClose(LedgerTestCase):
     def test_late_author_does_not_reuse_owner_model(self):
         self.team()
         self.add("dev", "--model", "gemini-4-pro")
-        self.call("member", "set", "bot", "--model", "gpt-5")
-        self.call("member", "set", "qa", "--model", "gemini-4")
+        self.call("team", "set", "bot", "--model", "gpt-5")
+        self.call("team", "set", "qa", "--model", "gemini-4")
         self.open_run()
         self.call(*self.approve,*self.models)
         self.assertIn("independent", self.finish("--author", "dev", code=2))
-        self.call("handoff", "42", "--to", "dev", "--author", "dev")
+        self.call("task", "handoff", "42", "--to", "dev", "--author", "dev")
         self.finish(code=2)
 
     def test_handoff_effective_author_model(self):
@@ -497,18 +505,18 @@ class TestReviewClose(LedgerTestCase):
             ("6", (), ("--author", "dev", "--take-owner"), False),
         ):
             with self.subTest(initial=initial, flags=flags):
-                self.call("member", "set", "dev", "--model", "gpt-5")
-                self.call("start", ident, "--title", "artifact", "--owner", "dev", *initial)
-                self.call("review", ident, "--by", "qa", "--verdict", "pass", *artifact, *self.models)
+                self.call("team", "set", "dev", "--model", "gpt-5")
+                self.call("task", "start", ident, "--title", "artifact", "--owner", "dev", *initial)
+                self.call("task", "review", ident, "--by", "qa", "--verdict", "pass", *artifact, *self.models)
                 # An unchanged author retains the model snapshot even after roster drift.
-                self.call("member", "set", "dev", "--model", "gemini-new")
-                self.call("handoff", ident, "--to", "lead", *flags)
+                self.call("team", "set", "dev", "--model", "gemini-new")
+                self.call("task", "handoff", ident, "--to", "lead", *flags)
                 fields, _ = read(self.base/"runs"/f"2026-12-12-item{ident}.md")
                 self.assertEqual(fields["owner"], "lead" if "--take-owner" in flags else "dev")
                 options = initial + flags
                 expected = options[options.index("--author") + 1] if "--author" in options else None
                 self.assertEqual(fields.get("author"), expected)
-                close = ("close", ident, *artifact, "--notify-exempt", "internal task")
+                close = ("task", "close", ident, *artifact, "--notify-exempt", "internal task")
                 preview = json.loads(self.call(*close, "--dry-run", "--json", code=int(changed)))
                 self.assertEqual(preview["blocking"], ["review","fingerprint"] if changed else [])
                 self.assertEqual(fields["author_model"], "gpt-6.3-astra")
@@ -519,12 +527,12 @@ class TestReviewClose(LedgerTestCase):
     def test_handoff_to_undeclared_model(self):
         path = self.team()
         self.add("next", "--engine", "codex", "--model", "default")
-        self.call("member", "set", "bot", "--model", "gpt-5")
-        self.call("member", "set", "qa", "--model", "gemini-4-pro")
+        self.call("team", "set", "bot", "--model", "gpt-5")
+        self.call("team", "set", "qa", "--model", "gemini-4-pro")
         self.open_run()
         artifact = ("--artifact-sha256", self.digest)
         self.call(*self.approve, *artifact,*self.models)
-        self.call("handoff", "42", "--to", "next", "--take-owner")
+        self.call("task", "handoff", "42", "--to", "next", "--take-owner")
         fields, _ = read(path)
         self.assertNotIn("roster_models",fields)
         self.assertEqual(fields["review"],"pending")
@@ -535,7 +543,7 @@ class TestReviewClose(LedgerTestCase):
         self.add("next", "--model", "gemini-4-pro")
         self.open_run()
         self.call(*self.approve, *self.models)
-        self.call("handoff", "42", "--to", "next", "--take-owner")
+        self.call("task", "handoff", "42", "--to", "next", "--take-owner")
         self.assertEqual(read(path)[0]["author_model"], "gpt-6.3-astra")
 
     def test_invalid_receipt_date_separator(self):
@@ -553,7 +561,7 @@ class TestReviewClose(LedgerTestCase):
         sha = self.init_repo()
         self.call(*self.approve, *self.models, "--commit", sha)
         args = ("--json", "--notify-receipt", self.receipt)
-        check = ("close", "42", "--dry-run", *args)
+        check = ("task", "close", "42", "--dry-run", *args)
         for commit in ("deadbeef", sha[:6]):
             report = json.loads(self.call(*check, "--commit", commit, code=1))
             self.assertEqual(report["blocking"], ["fingerprint"])
@@ -573,12 +581,12 @@ class TestReviewClose(LedgerTestCase):
     def test_cancellation_preserves_rejected_review(self):
         path = self.team()
         self.open_run("--reviewer", "qa")
-        self.call("review", "42", "--by", "qa", "--verdict", "reject",
+        self.call("task", "review", "42", "--by", "qa", "--verdict", "reject", "--finding", "S1:module:defect:fix error",
                   "--author-model", "gpt-5", "--reviewer-model", "o3-mini")
         previous = self.report(0, "--rules", "R7")["checks"]["R7"]
         before = self.snapshot()
         with patch.object(orca, "fetch", return_value=dict(remote_status="cancelled")):
-            result = json.loads(self.call("sync", "orca", "42"))
+            result = json.loads(self.call("task", "sync", "orca", "42"))
         self.assertEqual(result, dict(action="remote_closed_ledger_open", remote_status="cancelled",
                                       status="active", item="item42", root=str(self.root)))
         self.assertEqual(self.snapshot(), before)
@@ -604,7 +612,7 @@ class TestReviewClose(LedgerTestCase):
             self.git("switch", "-qc", "topic" + item, start)
             self.git("commit", "--allow-empty", "-qm", "change " + item)
             heads[item] = self.git("rev-parse", "HEAD")
-            self.call("review", item, "--by", "qa", "--verdict", "pass", *self.models,
+            self.call("task", "review", item, "--by", "qa", "--verdict", "pass", *self.models,
                       "--commit", heads[item], "--note", "[advisory] add examples")
         self.git("switch", "-q", "main")
         self.finish("--match-reviewed", code=2)
@@ -612,12 +620,12 @@ class TestReviewClose(LedgerTestCase):
         self.git("merge", "--ff-only", heads["42"])
         self.git("merge", "--no-ff", "--no-edit", heads["43"])
         for item, sha in heads.items():
-            self.call("verify-merge", item, "--commit", sha)
+            self.call("git", "verify-merge", item, "--commit", sha)
             for other in (sha[:10], self.git("rev-parse", "main"), start):
-                self.call("verify-merge", item, "--commit", other, code=2)
-            self.call("close", item, "--match-reviewed", "--notify-exempt", "internal task",
+                self.call("git", "verify-merge", item, "--commit", other, code=2)
+            self.call("task", "close", item, "--match-reviewed", "--notify-exempt", "internal task",
                       "--summary", "done", "--evidence", "tests")
-            self.call("verify-merge", item, "--commit", sha, code=2)
+            self.call("git", "verify-merge", item, "--commit", sha, code=2)
         self.assertEqual(self.report()["checks"]["R6"]["status"], "PASS")
         self.git("switch", "-q", "topic42")
         self.git("branch", "-f", "main", heads["42"])
@@ -632,4 +640,4 @@ class TestReviewClose(LedgerTestCase):
         for change in (dict(reviewed_sha=sha[:8]), dict(review="reject"), dict(reviewer="bot"),
                        dict(reviewer_model="gpt-5"), dict(status="blocked"), dict(model_exempt="legacy")):
             save(path, dict(fields, **change), body)
-            self.call("verify-merge", "42", "--commit", sha, code=2)
+            self.call("git", "verify-merge", "42", "--commit", sha, code=2)

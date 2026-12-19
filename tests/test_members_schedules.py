@@ -5,10 +5,10 @@ import subprocess
 from contextlib import closing
 from datetime import datetime, timedelta
 from unittest.mock import patch
-from agent_charter.integrations import orca
-from agent_charter.workflow.ledger import schedules
+from agent_charter.adapters import orca
+from agent_charter.store import schedules
 from agent_charter.cli import main
-from agent_charter.workflow.ledger.store import read
+from agent_charter.store.ledger import read
 
 from _harness import LedgerTestCase
 
@@ -22,14 +22,14 @@ class TestMembersSchedules(LedgerTestCase):
                          status="active", profile="", engine="", model="—", orca_bot="")])
         for args in (("bot",), ("no", "--name", "x"), ("bot", "--engine", "a\nb"),
                      ("bot", "--profile", "unknown")):
-            self.call("member", "set", *args, code=2)
-        self.call("member", "set", "bot", "--name", "Dev", "--role", "QA", "--engine",
+            self.call("team", "set", *args, code=2)
+        self.call("team", "set", "bot", "--name", "Dev", "--role", "QA", "--engine",
                   "codex", "--model", "gpt-5", "--orca-bot", "DevBot")
         self.assertEqual((self.base/"MEMBERS.md").read_text().splitlines()[0],
                          "| ID | Name | Role | Engine | Model | OrcaBot | Status | Profile |")
         self.assertIn("codex · gpt-5", (self.base/"BOARD.md").read_text())
         self.add("other")
-        self.call("member", "set", "other", "--status", "inactive")
+        self.call("team", "set", "other", "--status", "inactive")
         self.assertEqual(self.roster()[1]["status"], "inactive")
         self.assertEqual(self.roster()[0]["orca_bot"], "DevBot")
         self.report()
@@ -43,7 +43,7 @@ class TestMembersSchedules(LedgerTestCase):
     def test_member_sync(self):
         self.add("bot")
         self.add("alias", "--orca-bot", "qa")
-        self.call("member", "set", "alias", "--model", "claude-opus-5-5")
+        self.call("team", "set", "alias", "--model", "claude-opus-5-5")
         self.local_bot("bot", name="Bot", model="gpt-5", token="unrelated")
         bots = [dict(name="BOT", agent="codex", model=None), dict(name="QA", agent="claude"),
                 dict(name="X-New", agent="codex"), dict(name="y"), dict(name="x-paused", paused=True)]
@@ -76,7 +76,7 @@ class TestMembersSchedules(LedgerTestCase):
         self.add("missing", "--orca-bot", "gone")
         self.add("dev", "--engine", "antigravity", "--model", "gpt-5", "--orca-bot", "Dev")
         self.add("blank", "--orca-bot", "blank", "--engine", "codex")
-        self.call("member", "add", "boss", "--name", "Boss", "--role", "human")
+        self.call("team", "add", "boss", "--name", "Boss", "--role", "human")
         self.local_bot("gone", agent="codex")
         self.assertNotIn("R9", self.report()["checks"])
         bots = [dict(name="Dev", agent="claude", model="claude-opus-5-5"), dict(name="blank", agent="codex")]
@@ -99,7 +99,7 @@ class TestMembersSchedules(LedgerTestCase):
         self.local_bot("obsolete", agent="codex")
         sibling = self.root/"second"
         sibling.mkdir()
-        self.call("init", root=sibling)
+        self.call("setup", "init", root=sibling)
         with patch.object(orca, "lookup", return_value=dict(bots=[], items=[])):
             result = self.report(0, "--root", str(sibling), "--orca-sync", "--strict-orca")
         self.assertEqual(len(result["repositories"]), 2)
@@ -174,6 +174,16 @@ class TestMembersSchedules(LedgerTestCase):
                              location=dict(workspaceId="folder:folder-id", executionHostId=host))
                 db.execute("INSERT OR REPLACE INTO agent_session_records VALUES (?, ?)", (sid, json.dumps(value)))
             insert("recent", "gpt-5", 20)
+            with closing(sqlite3.connect(root / "orchestration.db")) as dispatch:
+                dispatch.executescript("""
+                    CREATE TABLE dispatch_contexts(id, assignee_orca_session_id, creator_orca_session_id);
+                    CREATE TABLE worker_dispatches(dispatch_id);
+                    INSERT INTO dispatch_contexts VALUES ('job', 'worker', 'recent');
+                    INSERT INTO worker_dispatches VALUES ('job');
+                    INSERT INTO bot_conversation_acts_for VALUES ('worker');
+                """)
+            insert("worker", "gpt-6", 90)
+            self.assertEqual(check("gpt-5")["model_evidence"]["qa"]["at"], 20)
             insert("uncorroborated", "gpt-6", 40)
             insert("peer", "gpt-6", 30, host="remote")
             self.assertEqual(check("gpt-6")["status"], "PASS")
@@ -198,13 +208,13 @@ class TestMembersSchedules(LedgerTestCase):
             bot["name"] = "dev"
             self.assertEqual(check("gpt-5", code=1)["findings"][0]["code"], "orca_evidence_conflict")
             bot["name"] = "Dev"
-            with patch("agent_charter.integrations.orca_sessions.latest_chats", side_effect=sqlite3.DatabaseError):
+            with patch("agent_charter.adapters.orca_sessions.latest_chats", side_effect=sqlite3.DatabaseError):
                 self.assertEqual(check("gpt-5")["status"], "WARN")
             bot["id"] = "other"
             self.assertEqual(check("gpt-5")["model_coverage"], "0/1")
 
     def test_provider_generation_model_is_structurally_bound(self):
-        from agent_charter.integrations import orca_sessions
+        from agent_charter.adapters import orca_sessions
         root = self.root.parent
         sid = "fixture"
         native = "00000000-0000-4000-8000-000000000001"
@@ -222,7 +232,7 @@ class TestMembersSchedules(LedgerTestCase):
                 field = b"\x9a\x01" + bytes([len(model)]) + model
                 return b"\x0a" + bytes([len(field)]) + field
             self.assertEqual(sample(response(b"gemini-4-neon")), "gemini-4-neon")
-            self.assertEqual(sample(response(b"gemini-5")), "gemini-5")
+            self.assertEqual(sample(b"\x1a\x80\x20" + bytes(4096) + response(b"gemini-5")), "gemini-5")
             self.assertEqual(sample(b"\x1a\x08gemini-7"), "gemini-5")
             self.assertEqual(sample(b"\x0a\x0a\x12\x08gemini-9"), "")
             self.assertEqual(sample(b"\x0a\x0a\x9a\x01\x0bgemini"), "")
@@ -243,7 +253,7 @@ class TestMembersSchedules(LedgerTestCase):
     def test_r9_partial_and_global_deduplication(self):
         other = self.root/"second"
         other.mkdir()
-        self.call("init", root=other)
+        self.call("setup", "init", root=other)
         for ident, root in (("one", self.root), ("alias", other)):
             self.add(ident, "--orca-bot", "shared", "--engine", "codex", "--model", "gpt-5", root=root)
         self.add("two", "--orca-bot", "two", "--engine", "codex", "--model", "gpt-5")
@@ -276,18 +286,18 @@ class TestMembersSchedules(LedgerTestCase):
 
     def test_no_model_inference(self):
         self.team()
-        self.call("member", "set", "bot", "--orca-bot", "Bot", "--engine", "codex")
+        self.call("team", "set", "bot", "--orca-bot", "Bot", "--engine", "codex")
         self.open_run()
-        self.call("review", "42", "--by", "qa", "--verdict", "pass", code=2)
+        self.call("task", "review", "42", "--by", "qa", "--verdict", "pass", code=2)
         fields, _ = read(next((self.base/"runs").iterdir()))
         self.assertFalse({"author_model", "reviewer_model"} & fields.keys())
 
     def test_review_roster(self):
         path = self.team()
         self.open_run()
-        self.call("member", "set", "bot", "--model", "gpt-5")
-        self.call("member", "set", "qa", "--model", "claude-opus-5-5")
-        review = ("review", "42", "--by", "qa", "--verdict", "pass")
+        self.call("team", "set", "bot", "--model", "gpt-5")
+        self.call("team", "set", "qa", "--model", "claude-opus-5-5")
+        review = ("task", "review", "42", "--by", "qa", "--verdict", "pass")
         self.call(*review,code=2)
         self.call(*review,"--author-model","gpt-5","--reviewer-model","claude-opus-5-5")
         fields, body = read(path)
@@ -301,20 +311,20 @@ class TestMembersSchedules(LedgerTestCase):
 
     def test_review_roster_snapshot(self):
         self.team()
-        self.call("member", "set", "bot", "--model", "gpt-5")
+        self.call("team", "set", "bot", "--model", "gpt-5")
         self.open_run()
-        self.call("review", "42", "--by", "qa", "--verdict", "pass", "--reviewer-model", "gemini-4","--author-model","gpt-5")
-        self.call("member", "set", "bot", "--model", "gemini-4-pro")
+        self.call("task", "review", "42", "--by", "qa", "--verdict", "pass", "--reviewer-model", "gemini-4","--author-model","gpt-5")
+        self.call("team", "set", "bot", "--model", "gemini-4-pro")
         self.assertIn("MEMBERS.md", str(self.report(0, "--all-history")["warnings"]))
 
     def test_take_owner(self):
         path = self.team()
         self.open_run()
-        cmd = ("handoff", "42", "--to", "qa")
+        cmd = ("task", "handoff", "42", "--to", "qa")
         self.call(*cmd)
         self.assertEqual(read(path)[0]["owner"], "bot")
         before = path.read_text()
-        with patch("agent_charter.cli_write.journal", side_effect=OSError("disk error")):
+        with patch("agent_charter.cli.write.journal", side_effect=OSError("disk error")):
             self.call(*cmd, "--take-owner", code=2)
         self.assertEqual(path.read_text(), before)
         self.call(*cmd, "--take-owner")
@@ -333,12 +343,12 @@ class TestMembersSchedules(LedgerTestCase):
         self.add("bot", code=2)
         self.add("../bot", code=2)
         self.add("other")
-        self.assertIn("—", self.call("member", "list", "--root", str(self.root)))
+        self.assertIn("—", self.call("team", "list", "--root", str(self.root)))
         self.assertIn("Human%20Card.md", (self.base/"BOARD.md").read_text())
         self.start()
-        self.call("log", "42", "--bot", "bot", "reviewed")
-        self.call("member", "retire", "bot")
-        self.call("member", "retire", "missing", code=2)
+        self.call("task", "log", "42", "--bot", "bot", "reviewed")
+        self.call("team", "retire", "bot")
+        self.call("team", "retire", "missing", code=2)
         board = (self.base/"BOARD.md").read_text()
         for part in ("other", "inactive", "reviewed", "2026-12-12"):
             self.assertIn(part, board)
@@ -353,14 +363,14 @@ class TestMembersSchedules(LedgerTestCase):
         self.add("bot")
         self.start()
         for args in [
-            ("start", "5", "--owner", "x", "--title", "t"),
-            ("log", "--bot", "x", "msg"),
-            ("decide", "--owner", "x", "--slug", "d", "--title", "t", "--why", "w", "--conclusion", "c"),
-            ("close", "42", "--bot", "x", *self.internal_read, "--summary", "s", "--evidence", "e"),
+            ("task", "start", "5", "--owner", "x", "--title", "t"),
+            ("task", "log", "--bot", "x", "msg"),
+            ("decide", "add", "--owner", "x", "--slug", "d", "--title", "t", "--why", "w", "--conclusion", "c"),
+            ("task", "close", "42", "--bot", "x", *self.internal_read, "--summary", "s", "--evidence", "e"),
         ]:
             self.call(*args, code=2)
-        self.call("log", "42", "--bot", "bot", "note")
-        self.call("decide", "--owner", "bot", "--slug", "d", "--title", "t", "--why", "w", "--conclusion", "c")
+        self.call("task", "log", "42", "--bot", "bot", "note")
+        self.call("decide", "add", "--owner", "bot", "--slug", "d", "--title", "t", "--why", "w", "--conclusion", "c")
         path = self.base/"MEMBERS.md"
         original = path.read_text()
         for malformed in (original + original.splitlines()[-1], original.replace("active", "typo"), "bad"):
@@ -379,7 +389,7 @@ class TestMembersSchedules(LedgerTestCase):
         self.root = self.root/"nested"/"work"
         git("worktree", "add", "-b", "linked", str(self.root))
         self.base = self.root/".charter"
-        self.call("init")
+        self.call("setup", "init")
         (main/".charter"/"members").mkdir(parents=True)
         (main/".charter"/"members"/"internal.md").touch()
         external = main.parent/"external.md"
@@ -395,27 +405,27 @@ class TestMembersSchedules(LedgerTestCase):
         heading = "## Schedules & Heartbeats"
         self.assertNotIn(heading, board.read_text())
         self.assertEqual(self.schedules(), [])
-        self.assertEqual(json.loads(self.call("schedule", "list", "--json")), [])
+        self.assertEqual(json.loads(self.call("task", "schedule", "list", "--json")), [])
         self.team()
         self.schedule("daily_1", "--every", "12h", "--max-age", "7d", "--desc", "a|b\nc",
                       "--check", r"checks\health.py")
         self.assertIn(heading, board.read_text())
-        self.assertIn("daily_1", self.call("schedule", "list"))
-        entries = json.loads(self.call("schedule", "list", "--json"))
+        self.assertIn("daily_1", self.call("task", "schedule", "list"))
+        entries = json.loads(self.call("task", "schedule", "list", "--json"))
         self.assertEqual(entries, self.schedules())
         self.assertEqual(entries[0]["desc"], "a|b c")
         self.assertEqual(entries[0]["check"], "checks/health.py")
         self.assertTrue(entries[0]["enabled"])
         self.assertEqual(entries[0]["health"], "never")
-        self.call("schedule", "disable", "daily_1")
+        self.call("task", "schedule", "disable", "daily_1")
         self.assertIn("disabled", board.read_text())
         self.assertFalse(self.schedules()[0]["enabled"])
         self.assertEqual(self.report(0, "--all-history")["warnings"], [])
-        self.call("schedule", "enable", "daily_1")
+        self.call("task", "schedule", "enable", "daily_1")
         self.assertNotIn("disabled", board.read_text())
         ledger = self.base/"SCHEDULES.md"
         ledger.write_text("".join(ledger.read_text().splitlines(True)[:2]))
-        self.call("board")
+        self.call("next", "--board")
         self.assertNotIn(heading, board.read_text())
         self.assertEqual(self.schedules(), [])
         self.report()
@@ -437,8 +447,8 @@ class TestMembersSchedules(LedgerTestCase):
         before = self.snapshot()
         self.schedule(code=2)
         for action in ("enable", "disable"):
-            self.call("schedule", action, "missing", code=2)
-        self.call("schedule", "heartbeat", "missing", "--bot", "bot", "--status", "ok", code=2)
+            self.call("task", "schedule", action, "missing", code=2)
+        self.call("task", "schedule", "heartbeat", "missing", "--bot", "bot", "--status", "ok", code=2)
         self.heartbeat("ok", "--bot", "missing", code=2)
         self.heartbeat("invalid", code=2)
         self.assertEqual(before, self.snapshot())
@@ -458,7 +468,7 @@ class TestMembersSchedules(LedgerTestCase):
         self.assertFalse((self.base/"runs").exists())
         self.assertFalse((self.base/"journal").exists())
         self.start()
-        self.call("log", "42", "--bot", "bot", "update")
+        self.call("task", "log", "42", "--bot", "bot", "update")
         def history():
             return {p: v for p, v in self.snapshot().items() if p.parent != self.base}
         before = history()
@@ -480,8 +490,8 @@ class TestMembersSchedules(LedgerTestCase):
         linked = self.root/"linked"
         self.git("worktree", "add", "-q", "-b", "feature", str(linked))
         with patch("pathlib.Path.cwd", return_value=linked/".charter"):
-            self.scan("schedule", "add", "patrol", "--owner", "bot", "--every", "1h", "--max-age", "1d")
-            self.scan("schedule", "heartbeat", "patrol", "--bot", "qa", "--status", "ok")
+            self.scan("task", "schedule", "add", "patrol", "--owner", "bot", "--every", "1h", "--max-age", "1d")
+            self.scan("task", "schedule", "heartbeat", "patrol", "--bot", "qa", "--status", "ok")
         self.assertEqual(self.schedules()[0]["last_by"], "qa")
         self.assertEqual(list((linked/".charter").iterdir()), [linked/".charter"/"checks"])
 
@@ -506,7 +516,7 @@ class TestMembersSchedules(LedgerTestCase):
         self.assertIn("unsafe", self.report(1)["errors"][0])
         path.unlink()
         fallback.unlink()
-        self.call("schedule", "disable", "patrol")
+        self.call("task", "schedule", "disable", "patrol")
         fallback.symlink_to(self.root.parent/"outside.py")
         self.assertIn("unsafe", self.report(1)["errors"][0])
 
@@ -528,9 +538,9 @@ class TestMembersSchedules(LedgerTestCase):
             warning = self.report(0, "--all-history")["warnings"][0]
             for part in ("patrol", status, "inspect queue", self.schedules()[0]["last_seen"]):
                 self.assertIn(part, warning)
-            self.call("schedule", "disable", "patrol")
+            self.call("task", "schedule", "disable", "patrol")
             self.assertEqual(self.report(0, "--all-history")["warnings"], [])
-            self.call("schedule", "enable", "patrol")
+            self.call("task", "schedule", "enable", "patrol")
         self.heartbeat()
         seen = datetime.fromisoformat(self.schedules()[0]["last_seen"])
         board = self.base/"BOARD.md"
@@ -542,19 +552,19 @@ class TestMembersSchedules(LedgerTestCase):
             self.assertIn("7201s > max_age 2h", self.report(0, "--all-history")["warnings"][0])
             self.assertTrue(self.schedules()[0]["stale"])
             self.assertEqual(self.snapshot(), before)
-            self.call("board")
+            self.call("next", "--board")
             self.assertIn("stale", board.read_text())
             self.report()
             board.write_text(board.read_text().replace("patrol", "wrong"))
             self.assertEqual(self.report(1)["checks"]["R5"]["status"], "FAIL")
-            self.call("schedule", "disable", "patrol")
+            self.call("task", "schedule", "disable", "patrol")
             self.assertEqual(self.report(0, "--all-history")["warnings"], [])
 
     def test_schedule_schema_and_members(self):
         self.team()
         self.schedule("patrol", "--check", "script.py")
         self.heartbeat()
-        self.call("schedule", "disable", "patrol")
+        self.call("task", "schedule", "disable", "patrol")
         ledger = self.base/"SCHEDULES.md"
         valid = ledger.read_text()
         ledger.write_text(valid.replace(" bot ", " absent ").replace(" qa ", " other "))
@@ -573,7 +583,7 @@ class TestMembersSchedules(LedgerTestCase):
         for name in ("a", "b"):
             self.root = parent/name
             self.root.mkdir()
-            self.call("init")
+            self.call("setup", "init")
             self.team()
             self.schedule("patrol", "--check", "script.py")
         (self.root/"script.py").touch()

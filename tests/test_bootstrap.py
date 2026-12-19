@@ -1,3 +1,4 @@
+from agent_charter.adapters.notify import receipt_paths
 import json
 import os
 import subprocess
@@ -5,30 +6,30 @@ import sys
 from unittest.mock import patch
 
 from _harness import LedgerTestCase
-from agent_charter.foundation.config import load, user_file
+from agent_charter.store.config import load, user_file
 
 
 class Bootstrap(LedgerTestCase):
     def test_zero_config_and_external(self):
         for system in ("linux", "darwin"):
             with patch.object(sys, "platform", system), patch.dict(os.environ, PATH=""):
-                self.call("render", "--check")
+                self.call("setup", "render", "--check")
                 self.report()
                 self.call("next")
-                self.assertEqual(json.loads(self.call("watch", "--json", code=1))["reason"], "noop")
+                self.assertEqual(json.loads(self.call("check", "--watch", "--json", code=1))["reason"], "noop")
         self.assertFalse(user_file().exists())
         root = self.root.parent / "upstream"
         root.mkdir()
         subprocess.run(["git", "init", "-q", root], check=True)
-        self.call("init", "--exclude", "--claude-md", root=root)
+        self.call("setup", "init", "--exclude", "--claude-md", root=root)
         self.assertTrue((root / ".charter/repo.toml").exists())
         self.assertEqual((root / "CLAUDE.md").read_bytes(), (root / "AGENTS.md").read_bytes())
         self.assertFalse(subprocess.check_output(["git", "-C", root, "status", "--porcelain"]))
-        self.call("init", "--exclude", "--force", "--claude-md", root=root)
+        self.call("setup", "init", "--exclude", "--force", "--claude-md", root=root)
         self.assertEqual((root / ".git/info/exclude").read_text().count("/.charter/"), 1)
 
     def test_config_layers_and_hub(self):
-        self.call("init", "--hub", "--force", "--link-user-config", "--coordinator", "lead")
+        self.call("setup", "init", "--hub", "--force", "--link-user-config", "--coordinator", "lead")
         path = self.root / "charter.toml"
         (self.base / "config.toml").write_text("[check]\nmemory_max_entries=2\n")
         config, origin = load(self.root)
@@ -36,21 +37,21 @@ class Bootstrap(LedgerTestCase):
         self.assertEqual(config["check"]["memory_max_entries"], 30)
         self.assertEqual(origin["check.memory_max_entries"], str(path))
         before = path.read_bytes()
-        self.call("init", "--hub", "--force")
+        self.call("setup", "init", "--hub", "--force")
         self.assertEqual(path.read_bytes(), before)
         path.write_text("include='charter.toml'")
         with self.assertRaises(ValueError):
             load(self.root)
 
     def test_install_local(self):
-        self.call("install")
-        self.call("install", "--check")
+        self.call("setup", "install")
+        self.call("setup", "install", "--check")
         home = self.root.parent
         for path in (".agents/skills", ".claude/skills", ".codex/skills", ".gemini/config/skills"):
             self.assertTrue((home / path / "agent-charter/SKILL.md").is_file())
         for path in (".claude/CLAUDE.md", ".codex/AGENTS.md", ".gemini/config/GEMINI.md"):
             self.assertTrue((home / path).is_symlink())
-        self.call("doctor", "--json")
+        self.call("setup", "doctor", "--json")
         self.assertTrue((home / ".local/bin/charter").is_file())
 
     def test_notification_preflight_and_retry(self):
@@ -58,7 +59,7 @@ class Bootstrap(LedgerTestCase):
         self.start()
         user_file().parent.mkdir(parents=True)
         user_file().write_text('[notify]\ndriver="command"')
-        from agent_charter.integrations.notify import command
+        from agent_charter.adapters.notify import command
 
         with patch.object(command, "send", return_value="command:success42") as send:
             self.call(*self.closing, code=2)
@@ -66,9 +67,9 @@ class Bootstrap(LedgerTestCase):
             self.call(*self.approve, *self.models)
             self.call(*self.closing, "--dry-run", code=1)
             send.assert_not_called()
-            with patch("agent_charter.cli_write.journal", side_effect=OSError("failure")):
+            with patch("agent_charter.cli.write.journal", side_effect=OSError("failure")):
                 self.call(*self.closing, code=2)
-            marker = self.root.parent / ".local/state/agent-charter/close/42.receipt"
+            marker = receipt_paths(self.base, "item42")[0]
             self.assertEqual(marker.read_text().strip(), "command:success42")
             self.call(*self.closing, code=2)
             self.call(*self.closing, "--notify-receipt", marker.read_text().strip())
@@ -101,7 +102,7 @@ class Bootstrap(LedgerTestCase):
 
     def test_reference_only_review(self):
         self.team()
-        self.call("member", "set", "qa", "--role", "sentinel")
+        self.call("team", "set", "qa", "--role", "sentinel")
         self.init_repo()
         self.git("switch", "-qc", "docs")
         self.start()
@@ -141,7 +142,7 @@ class Bootstrap(LedgerTestCase):
     def test_guard_hooks(self):
         self.init_repo()
         self.git("config", "core.hooksPath", "custom")
-        from agent_charter.workflow.git.install import install, hooks_dir
+        from agent_charter.store.git.install import install, hooks_dir
 
         self.assertEqual(install([self.root], hooks_dir()), 1)
         self.assertEqual(self.git("config", "core.hooksPath"), "custom")

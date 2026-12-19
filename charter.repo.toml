@@ -1,0 +1,11 @@
+name = "Agent Charter"
+purpose = "Git-native task evidence and delivery governance."
+
+[invariants]
+check_doc_links = true
+import_boundaries = [
+ {paths=["src/agent_charter/core/**"], forbid=["agent_charter.store","agent_charter.engine","agent_charter.adapters","agent_charter.cli"]},
+ {paths=["src/agent_charter/store/**"], forbid=["agent_charter.engine","agent_charter.adapters","agent_charter.cli"]},
+ {paths=["src/agent_charter/engine/**"], forbid=["agent_charter.adapters","agent_charter.cli"]},
+ {paths=["src/agent_charter/adapters/**"], forbid=["agent_charter.cli"]}
+]

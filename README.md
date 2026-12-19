@@ -11,11 +11,21 @@ Start with one Git checkout. Runtime integrations and notifications are optional
 | --- | --- | --- |
 | Core CLI | `charter`, Markdown ledger and Git checks | Yes |
 | Agent guidance | Skill, policy references and Git hooks | Yes |
-| Work Switch | macOS and iOS clients, web app and gateway | No |
 
-The [optional clients](app/README.md) consume `charter.status.v1` snapshots.
-The gateway reads status. The Mac client also invokes separate model commands
-for account management. You can run the CLI without any client or server.
+Read-only consumers use `charter next --export --json`. Select
+`--only ledger` or `--only runtime` and pass `--no-orca` for local observations.
+The `charter.export.v1` envelope carries scopes, per-scope status, warnings,
+alerts, timing and a summary. Missing measurements remain unavailable.
+
+For existing ledgers run `python3 scripts/upgrade_ledger.py ROOT` offline.
+Supply one or more roots. Back up each ledger before adding `--apply`.
+The tool preserves mismatched historical evidence for investigation. By default,
+R10 and the upgrade require notification evidence for all closed runs. If a
+workspace adopted notification tracking later, set `notify_since` in its
+`[check]` table to the first tracked day (a quoted YYYY-MM-DD). Closures
+strictly before that day may lack evidence. Existing evidence is still checked.
+New closes always require evidence. The upgrade never creates receipts or
+exemptions. A failed check stops the upgrade without sending notifications.
 
 ## Install
 
@@ -33,8 +43,8 @@ For persistent links, keep the checkout in a stable location. Inspect the
 proposed installation first. A nonzero check can indicate missing links.
 
 ```sh
-bin/charter install --check
-bin/charter install
+bin/charter setup install --check
+bin/charter setup install
 ```
 
 The installer links the launcher under `~/.local/bin` and sets up agent skills
@@ -48,7 +58,7 @@ Initialization generates the entire `AGENTS.md` and backs up manual content.
 Run these three commands from the Agent Charter source directory.
 
 ```sh
-bin/charter init --root "$PROJECT"
+bin/charter setup init --root "$PROJECT"
 bin/charter team add dev --name Dev --role builder --root "$PROJECT"
 bin/charter next --root "$PROJECT"
 ```
@@ -57,9 +67,9 @@ The project now has a `.charter/` ledger. With the CLI on your path, change
 to the project directory to record a first task and read the board.
 
 ```sh
-charter start 42 --owner dev --title "Check the setup"
-charter log 42 --bot dev "Verified the generated instructions"
-charter board --json
+charter task start 42 --owner dev --title "Check the setup"
+charter task log 42 --bot dev "Verified the generated instructions"
+charter next --board --json
 ```
 
 Keep the primary checkout available while working in linked worktrees.
@@ -67,28 +77,33 @@ They share its ledger. Rendering targets the checkout you are editing.
 
 ## Command guide
 
-| Goal | Command | What to look for |
-| --- | --- | --- |
-| Resume work | `charter next` | Suggested actions and required authority |
-| Read context | `charter brief --item item42` | Decisions and missing evidence |
-| Inspect tasks | `charter board --json` | Owners and blockers |
-| Check instructions | `charter render --check` | Drift from repository policy |
-| Inspect a review | `charter review --help` | Author, reviewer and fingerprints |
-| Check staged work | `charter git check` | Path violations and secrets |
-| Audit the ledger | `charter check --json` | Errors and historical warnings |
-| Read cached usage | `charter status --only quota --cached-only --json` | Availability and warnings |
+| Entry | Actions |
+| --- | --- |
+| `charter next` | Choose an action or read context with `--brief`, `--board` or `--stale` |
+| `charter task` | Start, sync, show, hand off, log, verify, review, schedule and close |
+| `charter decide` | Add, search, list and harvest decisions |
+| `charter git` | Check, commit, merge, install hooks and diagnose repositories |
+| `charter check` | Audit rules, run the watchdog or check hygiene |
+| `charter team` | Maintain members, roles and runtime mappings |
+| `charter setup` | Initialize, install, render, diagnose and read docs |
 
-Use the [skill guide](skill/agent-charter/SKILL.md) for handoffs and reviews.
-A reviewer records their own verdict. Bind delivery to the same full commit,
-subrepository commits and artifact digests used in review.
+
+Use the seven command groups above. For a new code task use
+`charter task start 43 --kind code --owner dev --title "Check imports"`.
+Inspect committed verification commands before running `charter task verify 43`
+in a clean feature checkout. An independent reviewer records the verdict
+against the full commit, subrepository and artifact fingerprints.
+Use `charter next --brief --item 43` for path-related decisions and
+`charter check --hygiene` for local policy violations.
+See the [skill guide](skill/agent-charter/SKILL.md) for handoffs.
 
 ## Configuration
 
 - Start with the [user settings](examples/config.example.toml) in
   `~/.config/agent-charter/config.toml`. Set `CHARTER_CONFIG` to select another file.
 - A tracked [project policy](examples/repo.example.toml) in `charter.repo.toml`
-  controls generated instructions. Edit the policy and run `charter render`.
-- For an upstream checkout use `charter init --exclude`. Local `.charter/repo.toml`
+  controls generated instructions. Edit the policy and run `charter setup render`.
+- For an upstream checkout use `charter setup init --exclude`. Local `.charter/repo.toml`
   can add checks. Set `managed = true` under `[render]` to manage instructions.
   Shared instructions take precedence.
 - A trusted [hub configuration](examples/hub.example.toml) can share policy.
@@ -96,21 +111,6 @@ subrepository commits and artifact digests used in review.
 
 Read the [architecture notes](docs/architecture.md) for precedence, locking,
 historical checks and recovery after an uncertain notification.
-
-## Repository map
-
-| Path | Responsibility |
-| --- | --- |
-| `src/agent_charter/foundation/` | Shared paths, redaction and public contracts |
-| `src/agent_charter/workflow/` | Ledger operations and Git checks |
-| `src/agent_charter/bootstrap/` | Initialization, rendering and installation |
-| `src/agent_charter/governance/` | Policy checks and guidance |
-| `src/agent_charter/integrations/` | Optional runtime and notification adapters |
-| `src/agent_charter/ops/` | Status, quota and model management |
-| `bin/` and `hooks/` | Source launchers and Git hooks |
-| `skill/` and `examples/` | Agent instructions and configuration samples |
-| `app/` | Optional clients and gateway |
-| `tests/` | Offline tests and contract fixtures |
 
 ## Verify locally
 
@@ -129,11 +129,9 @@ The wheel build needs a cached build backend for offline use.
 
 ```sh
 unset CHARTER_PYTHON
-uv build --wheel
+uv build --offline --wheel
 python3 -m unittest discover -s tests
-(cd app/gateway && python3 -m unittest discover -s tests)
 gitleaks dir --redact .
-if [ "$(uname)" = Darwin ]; then bash app/macos/scripts/test.sh; fi
 ```
 
 ## Security and contributions

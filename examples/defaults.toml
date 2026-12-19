@@ -1,0 +1,20 @@
+# Localized V1 labels, shared by the renderer and drift check.
+[render]
+marker = "<!-- 自动生成"
+notice = "<!-- 自动生成，禁止手改。修改 {path} 后运行 charter setup render。 -->"
+red_lines = "仓库红线"
+verify = "验证命令"
+footer = "## 协作入口\n\n运行 `charter next` 查看下一步。账本位于 `.charter/`。"
+
+[roles.sentinel]
+can_review_code = false
+labels = ["*sentinel*", "*哨兵*", "*协调部*"]
+review_only_paths = ["skill/{package}/references/*.md"]
+
+[instructions]
+negated = '禁|勿|不得|不再|不要|不可|废弃|停用|删除|移除|never|deprecated|do not|must not'
+examples = '例如|比如|，如\s|示例[：:]|\bfor example\b'
+temporary = '动态授权|临时授权|本次授权|已获授权|本轮授权'
+
+[git]
+excluded_refs = ["refs/orca/checkpoints/*"]

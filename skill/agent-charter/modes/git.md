@@ -6,7 +6,7 @@ Inspect local and inherited hooks before `charter git install`. A conflict requi
 
 Use `charter git doctor` to inspect fetch and push hosts. Check GitHub via gh and GitLab via glab. A missing upstream is informational. Never share credentials. Remote publication needs separate permission.
 
-Preview conflicts with `charter git merge-check`. After authorization use `charter git merge-main --item 42 --dry-run` in the source checkout. Confirm the exact branch tip, ledger and subrepository. A real merge serializes writers and rechecks review before advancing main. Run trusted verification commands only.
+Use `charter git commit --item 42 --decision imports -m 'Keep dependencies one way'` to link the index to a decision. Preview conflicts with `charter git merge --check`. After authorization use `charter git merge --item 42 --dry-run` in the source checkout. Confirm the exact branch tip, ledger and subrepository. A real merge serializes writers and rechecks review before advancing main. Run trusted verification commands only.
 
 Create implementation branches in a separate `worktree_root` outside the primary checkout and temporary directories.
 

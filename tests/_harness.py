@@ -7,9 +7,9 @@ import unittest
 from contextlib import ExitStack, redirect_stdout, redirect_stderr
 from pathlib import Path
 from unittest.mock import patch
-from agent_charter.workflow.ledger import rules
+from agent_charter.core import rules
 from agent_charter.cli import main
-from agent_charter.workflow.ledger.store import root_at, read, save
+from agent_charter.store.ledger import root_at, read, save
 
 class LedgerTestCase(unittest.TestCase):
     internal_read = ("--exempt", "read only", "--notify-exempt", "internal task")
@@ -18,11 +18,11 @@ class LedgerTestCase(unittest.TestCase):
 
     receipt = "lark:om_" + "ab" * 16
 
-    approve = ("review", "42", "--by", "qa", "--verdict", "pass")
+    approve = ("task", "review", "42", "--by", "qa", "--verdict", "pass")
 
     models = ("--author-model", "gpt-6.3-astra", "--reviewer-model", "gemini-4-pro")
 
-    closing = ("close", "42", "--summary", "done", "--evidence", "tests")
+    closing = ("task", "close", "42", "--summary", "done", "--evidence", "tests")
 
     def setUp(self):
         tmp = Path.home() / "tmp"
@@ -37,10 +37,10 @@ class LedgerTestCase(unittest.TestCase):
         self.root = home / "project"
         self.root.mkdir()
         self.base = self.root / ".charter"
-        isolated = patch("agent_charter.integrations.bots.default_dir", return_value=self.root / "bots")
+        isolated = patch("agent_charter.adapters.bots.default_dir", return_value=self.root / "bots")
         isolated.start()
         self.addCleanup(isolated.stop)
-        self.call("init")
+        self.call("setup", "init")
 
     def call(self, *args, code=0, root=None):
         out = io.StringIO()
@@ -56,16 +56,16 @@ class LedgerTestCase(unittest.TestCase):
         return json.loads(self.call("check", "--json", *args, code=code))
 
     def start(self):
-        self.call("start", "ITEM42", "--owner", "bot", "--title", ' text: "true"\n\u96ea ')
+        self.call("task", "start", "ITEM42", "--owner", "bot", "--title", ' text: "true"\n\u96ea ')
 
     def decide(self, slug, *args, title="Review", day="2026-12-12", root=None, code=0):
         root = root or self.root
-        self.call("decide", "--date", day, "--slug", slug, "--title", title,
+        self.call("decide", "add", "--date", day, "--slug", slug, "--title", title,
                   "--why", "evidence", "--conclusion", "ship", *args, code=code, root=root)
         return root / ".charter" / "decisions" / f"{day}-{slug}.md"
 
     def priors(self, *args):
-        return json.loads(self.call("priors", *args, "--json"))
+        return json.loads(self.call("decide", "search", *args, "--json"))
 
     def orca_page(self, items, cursor=None):
         result = dict(items=items, nextCursor=cursor)
@@ -93,10 +93,10 @@ class LedgerTestCase(unittest.TestCase):
         return result
 
     def add(self, ident, *args, code=0, root=None):
-        return self.call("member", "add", ident, "--name", "Bot", "--role", "Review | QA", *args, code=code, root=root)
+        return self.call("team", "add", ident, "--name", "Bot", "--role", "Review | QA", *args, code=code, root=root)
 
     def roster(self):
-        return json.loads(self.call("member", "list", "--json"))
+        return json.loads(self.call("team", "list", "--json"))
 
     def local_bot(self, directory, **fields):
         path = self.root / "bots" / directory
@@ -105,7 +105,7 @@ class LedgerTestCase(unittest.TestCase):
         (path / "MEMORY.md").write_text("unrelated")
 
     def sync_bots(self, *flags):
-        return json.loads(self.call("member", "sync-orca", "--bots-dir", str(self.root/"bots"),
+        return json.loads(self.call("team", "sync-orca", "--bots-dir", str(self.root/"bots"),
                                     "--json", *flags))
 
     def sync_item(self, *args, status="waiting", cursor="e2", events=(), code=0):
@@ -115,11 +115,18 @@ class LedgerTestCase(unittest.TestCase):
         response = json.dumps(dict(ok=True, result=dict(item=item, events=events)))
         with patch.dict(os.environ, ORCA_CLI_COMMAND="local-orca"), patch(
                 "subprocess.run", return_value=subprocess.CompletedProcess([], 0, response)) as run:
-            self.call("sync", "orca", "42", *args, code=code)
+            self.call("task", "sync", "orca", "42", *args, code=code)
             return run.call_args.args[0] if run.called else None
 
     def snapshot(self):
         return {p: (p.read_bytes(), p.stat().st_mtime_ns) for p in self.base.rglob("*.md")}
+
+    def subproject(self, name):
+        sub = self.root / "tools" / name
+        sub.mkdir(parents=True)
+        (sub / name).touch()
+        with patch.object(self, "root", sub):
+            return self.init_repo()
 
     def team(self):
         self.add("bot")
@@ -127,7 +134,7 @@ class LedgerTestCase(unittest.TestCase):
         return self.base/"runs"/"2026-12-12-item42.md"
 
     def open_run(self, *args, ident="42", code=0):
-        return self.call("start", ident, "--owner", "bot", "--title", "work", *args, code=code)
+        return self.call("task", "start", ident, "--owner", "bot", "--title", "work", *args, code=code)
 
     def finish(self, *args, code=0):
         return self.call(*self.closing, "--notify-exempt", "internal task", *args, code=code)
@@ -207,14 +214,14 @@ class LedgerTestCase(unittest.TestCase):
         return out.getvalue(), err.getvalue()
 
     def schedule(self, ident="patrol", *args, code=0):
-        return self.call("schedule", "add", ident, "--owner", "bot", "--every", "15m",
+        return self.call("task", "schedule", "add", ident, "--owner", "bot", "--every", "15m",
                          "--max-age", "2h", *args, code=code)
 
     def heartbeat(self, status="ok", *args, code=0):
-        return self.call("schedule", "heartbeat", "patrol", "--bot", "qa", "--status", status, *args, code=code)
+        return self.call("task", "schedule", "heartbeat", "patrol", "--bot", "qa", "--status", status, *args, code=code)
 
     def schedules(self):
-        return json.loads(self.call("board", "--json"))["schedules"]
+        return json.loads(self.call("next", "--board", "--json"))["schedules"]
 
 
 def fixtures():

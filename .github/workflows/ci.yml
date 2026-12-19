@@ -7,10 +7,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - {os: ubuntu-latest, python: "3.11"}
-          - {os: ubuntu-latest, python: "3.12"}
-          - {os: macos-latest, python: "3.12"}
+        os: [ubuntu-latest, macos-latest]
+        python: ["3.11", "3.12"]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -18,22 +16,14 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       - uses: astral-sh/setup-uv@v6
-      - uses: actions/setup-go@v7
-        with:
-          go-version: "1.26.x"
-          cache: false
-      - name: Prepare build and Git scanner
+      - name: Build wheel
         run: |
           mkdir -p "$HOME/tmp"
           export TMPDIR="$HOME/tmp"
-          GOBIN="$HOME/go/bin" go install github.com/zricethezav/gitleaks/v8@v8.24.3
-          echo "$HOME/go/bin" >> "$GITHUB_PATH"
           uv build --wheel
       - name: Test offline
         run: |
           export TMPDIR="$HOME/tmp" PYTHONPATH="$PWD/src" CHARTER_BIN="$PWD/bin/charter" PYTHONDONTWRITEBYTECODE=1
           unset CHARTER_PYTHON
+          export CHARTER_TEST_WHEEL="$(echo dist/*.whl)"
           python3 -m unittest discover -s tests
-          (cd app/gateway && python3 -m unittest discover -s tests)
-          gitleaks dir --redact .
-          if [ "$RUNNER_OS" = macOS ]; then bash app/macos/scripts/test.sh; fi

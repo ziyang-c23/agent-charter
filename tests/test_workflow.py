@@ -1,7 +1,7 @@
 import json
 from datetime import datetime, timedelta
 from _harness import LedgerTestCase
-from agent_charter.workflow.ledger.store import read, save
+from agent_charter.store.ledger import read, save
 
 
 class Workflow(LedgerTestCase):
@@ -11,8 +11,8 @@ class Workflow(LedgerTestCase):
         fields, body = read(path)
         fields.update(source="orca:42", status="blocked", orca_status="needs_you")
         save(path, fields, body)
-        self.assertTrue(self.report(1, "--rules", "W1")["workflow_alerts"])
-        self.assertEqual(json.loads(self.call("watch", "--json"))["reason"], "needs_you")
+        self.assertFalse(self.report(0, "--rules", "W1")["workflow_alerts"])
+        self.assertEqual(json.loads(self.call("check", "--watch", "--json", code=1))["reason"], "noop")
 
     def test_w2(self):
         self.add("bot", "--model", "gpt-5")
@@ -23,7 +23,7 @@ class Workflow(LedgerTestCase):
 
     def test_w3(self):
         self.team()
-        self.call("member", "set", "qa", "--role", "sentinel")
+        self.call("team", "set", "qa", "--role", "sentinel")
         self.start()
         sha = self.init_repo()
         self.call(*self.approve, *self.models, "--commit", sha, code=2)
@@ -41,20 +41,20 @@ class Workflow(LedgerTestCase):
         self.start()
         self.call("team", "mark-former", "qa")
         self.call(*self.approve, *self.models, code=2)
-        self.call("handoff", "42", "--to", "qa", code=2)
+        self.call("task", "handoff", "42", "--to", "qa", code=2)
         self.report(0, "--rules", "R1")
 
     def test_w6(self):
-        self.call("render", "--check")
+        self.call("setup", "render", "--check")
         (self.root / "AGENTS.md").write_text("drift")
         self.assertTrue(self.report(1, "--rules", "W6")["workflow_alerts"])
-        self.call("render")
+        self.call("setup", "render")
         self.report(0, "--rules", "W6")
 
     def test_w1_orca_recent_and_coordinator(self):
         import sqlite3
         from unittest.mock import patch
-        from agent_charter.integrations import orca
+        from agent_charter.adapters import orca
 
         db = self.root.parent / "Library/Application Support/Orca/bot-items.sqlite"
         db.parent.mkdir(parents=True)
@@ -84,18 +84,18 @@ class Workflow(LedgerTestCase):
 
             (self.base / "config.toml").write_text('coordinator="lead"\n[runtime]\nprovider="orca"')
             self.report(1, "--rules", "W1")
-            self.assertEqual(json.loads(self.call("watch", "--json"))["reason"], "needs_you")
+            self.assertEqual(json.loads(self.call("check", "--watch", "--json"))["reason"], "needs_you")
             with sqlite3.connect(db) as conn:
                 conn.execute("UPDATE items SET status='active' WHERE number=45")
             conn.close()
             result = self.report(0, "--rules", "W1")
             self.assertEqual(result["hygiene_info"], ["W1 item43 Dev entered needs_you"])
-            self.assertEqual(json.loads(self.call("watch", "--json", code=1))["reason"], "noop")
+            self.assertEqual(json.loads(self.call("check", "--watch", "--json", code=1))["reason"], "noop")
 
             db.unlink()
             with patch.object(orca, "all_bots", return_value=([], [])):
                 self.assertIn("history unavailable", self.report(0, "--rules", "W1")["hygiene_info"][0])
-                self.assertEqual(json.loads(self.call("watch", "--json", code=1))["reason"], "noop")
+                self.assertEqual(json.loads(self.call("check", "--watch", "--json", code=1))["reason"], "noop")
 
     def test_w2_research_and_w3_audit(self):
         path = self.team()
@@ -103,21 +103,24 @@ class Workflow(LedgerTestCase):
         fields, body = read(path)
         now = datetime.now()
         fields.update(
-            title="Research and code",
+            title="Research and code", kind="research", retested_by="qa", reviewed_sha="a"*40,
             status="closed",
             closed_at=now.date().isoformat(),
             author_model="gpt-5",
             reviewer_model="gemini-4",
             finished_at=now.isoformat(),
         )
+        self.call("team", "set", "qa", "--role", "sentinel")
         body += f"\n- {now:%Y-%m-%d %H:%M} [project-sentinel] retest\n"
         save(path, fields, body)
         self.assertEqual(len(self.report(1, "--rules", "W2,W3")["workflow_alerts"]), 2)
         save(path, fields, body + "claude-opus-5-5")
+        self.report(1, "--rules", "W2")
+        save(path, dict(fields, research_models="claude-opus-5-5"), body)
         self.report(0, "--rules", "W2")
 
     def test_info_probe_is_nonblocking(self):
-        from agent_charter.foundation.config import user_file
+        from agent_charter.store.config import user_file
         import sys
 
         user_file().parent.mkdir(parents=True)
@@ -127,12 +130,12 @@ class Workflow(LedgerTestCase):
 
     def test_global_checks_once(self):
         from unittest.mock import patch
-        from agent_charter.integrations import orca
-        from agent_charter.governance.checks import workflow
+        from agent_charter.adapters import orca
+        from agent_charter.engine.audit.checks import workflow
 
         other = self.root.parent / "other"
         other.mkdir()
-        self.call("init", root=other)
+        self.call("setup", "init", root=other)
         for root in (self.root, other):
             (root / ".charter/config.toml").write_text('[runtime]\nprovider="orca"')
         with patch.object(orca, "transitions", return_value=(["event"], [])) as events, \

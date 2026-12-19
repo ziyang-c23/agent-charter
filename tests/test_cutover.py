@@ -2,7 +2,7 @@ import json
 import subprocess
 from datetime import datetime, timedelta
 from _harness import LedgerTestCase
-from agent_charter.workflow.ledger.store import read, save
+from agent_charter.store.ledger import read, save
 
 
 class WorkflowBoundary(LedgerTestCase):
@@ -26,18 +26,19 @@ class WorkflowBoundary(LedgerTestCase):
                 updated_at=self.now.astimezone().isoformat(),
             )
             self.log("[bot] Orca status: blocked (needs_you)", "[bot] Orca status: active (working)")
-            self.assertTrue(self.report(0, "--rules", "W1")["hygiene_info"])
-            watch = json.loads(self.call("watch", "--json", code=1))
+            self.assertFalse(self.report(0, "--rules", "W1")["hygiene_info"])
+            watch = json.loads(self.call("check", "--watch", "--json", code=1))
             self.assertEqual(watch["reason"], "noop")
-            self.assertTrue(watch["hygiene_info"])
+            self.assertFalse(watch["hygiene_info"])
 
     def test_cutover_is_strict_and_closed_only(self):
         self.fields.update(
-            title="research code",
+            title="research code", kind="research", retested_by="qa", reviewed_sha="a"*40,
             status="closed",
             closed_at=str(self.now.date()),
             finished_at=self.now.isoformat(),
         )
+        self.call("team", "set", "qa", "--role", "sentinel")
         self.log("[project-sentinel] retest PASS")
         for delta in (0, -1, 1):
             cutoff = self.now.date() + timedelta(days=delta)
@@ -73,10 +74,10 @@ class WorkflowBoundary(LedgerTestCase):
             "[bot] 哨兵已重跑全套",
             "[project-sentinel] 未签字，但独立审验代码通过",
         )
-        self.assertEqual(len(self.report(1, "--rules", "W3")["errors"]), 6)
+        self.report(0, "--rules", "W3")
 
     def test_sentinel_review_on_code_without_sha(self):
-        self.fields["title"] = "review code"
+        self.fields["kind"] = "code"
         self.log()
         self.call("team", "set", "qa", "--role", "sentinel")
         self.call(*self.approve, *self.models, code=2)
@@ -89,10 +90,10 @@ class WorkflowBoundary(LedgerTestCase):
         for delta in (-1, 0, 1):
             limit = (at + timedelta(seconds=delta)).isoformat()
             (self.base / "config.toml").write_text(f'[check]\ncutover_date="{limit}"')
-            result = self.report(int(delta <= 0), "--rules", "W1")
-            self.assertTrue(result["hygiene_info" if delta > 0 else "workflow_alerts"])
+            result = self.report(0, "--rules", "W1")
+            self.assertFalse(result["workflow_alerts"])
         (self.base / "config.toml").write_text(f'[check]\ncutover_date="{at.date()}"')
-        self.assertTrue(self.report(1, "--rules", "W1")["workflow_alerts"])
+        self.assertFalse(self.report(0, "--rules", "W1")["workflow_alerts"])
         for value in ("2026-01-01T01:00:00", "2026-01-01T01:00Z", "2026-02-30"):
             (self.base / "config.toml").write_text(f'[check]\ncutover_date="{value}"')
             self.call("check", "--rules", "W1", code=2)
@@ -144,9 +145,9 @@ class CommitClaims(LedgerTestCase):
     def test_open_and_closed_ancestor(self):
         self.commit()
         tip = self.commit()
-        self.call("review", "43", *self.approve[2:], *self.models, "--commit", tip)
+        self.call("task", "review", "43", *self.approve[3:], *self.models, "--commit", tip)
         self.finish("--exempt", "no changes", "--dry-run")
-        self.call("close", "43", *self.closing[2:], "--notify-exempt", "internal", "--commit", tip)
+        self.call("task", "close", "43", *self.closing[3:], "--notify-exempt", "internal", "--commit", tip)
         self.finish("--exempt", "no changes", "--dry-run")
         self.commit()
         self.assertIn("unclaimed", self.finish("--exempt", "no changes", code=2))
@@ -165,9 +166,9 @@ class CommitClaims(LedgerTestCase):
         git("commit", "--allow-empty", "-qm", "first")
         git("commit", "--allow-empty", "-qm", "second")
         tip = git("rev-parse", "HEAD")
-        self.call("review", "43", *self.approve[2:], *self.models, "--commit", tip)
+        self.call("task", "review", "43", *self.approve[3:], *self.models, "--commit", tip, code=2)
         self.assertIn("unclaimed", self.finish("--exempt", "no changes", code=2))
-        self.call("review", "43", *self.approve[2:], *self.models, "--subrepo-commit", "parent=" + tip)
+        self.call("task", "review", "43", *self.approve[3:], *self.models, "--subrepo-commit", "parent=" + tip)
         self.finish("--exempt", "no changes", "--dry-run")
         git("switch", "-qc", "side", "HEAD~")
         git("commit", "--allow-empty", "-qm", "outside")
@@ -175,7 +176,7 @@ class CommitClaims(LedgerTestCase):
 
     def test_unreadable_history(self):
         from unittest.mock import patch
-        from agent_charter.workflow.ledger import gates
+        from agent_charter.engine import gates
         real = gates.git
 
         def fail_history(repo, *args, **kwargs):

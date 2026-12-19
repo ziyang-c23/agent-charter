@@ -3,10 +3,10 @@ import os
 import subprocess
 from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
-from agent_charter.integrations import orca
-from agent_charter.workflow.ledger import runs
-from agent_charter.workflow.ledger import rules
-from agent_charter.workflow.ledger.store import root_at, read, save
+from agent_charter.adapters import orca
+from agent_charter.engine import task as runs
+from agent_charter.core import rules
+from agent_charter.store.ledger import root_at, read, save
 
 from _harness import LedgerTestCase
 
@@ -15,13 +15,14 @@ class TestRuns(LedgerTestCase):
     def test_subrepo_fingerprints(self):
         path = self.team()
         self.open_run()
-        args = ("--subrepo-commit", "foo="+"a"*40, "--subrepo-commit", "bar="+"b"*40)
+        foo, bar = self.subproject("foo"), self.subproject("bar")
+        args = ("--subrepo-commit", "foo="+foo, "--subrepo-commit", "bar="+bar)
         review = (*self.approve, "--author-model", "gpt-6.3-astra", "--reviewer-model", "gemini-4-neon")
         self.call(*review, *args, "--model-exempt", "waived", code=2)
         self.call(*review, *args)
         self.assertIn("reviewed_subrepo_commits", read(path)[0])
-        self.call("verify-merge", "42", "--subrepo", "foo", "--commit", "a"*40)
-        self.call("verify-merge", "42", "--subrepo", "foo", "--commit", "b"*40, code=2)
+        self.call("git", "verify-merge", "42", "--subrepo", "foo", "--commit", foo)
+        self.call("git", "verify-merge", "42", "--subrepo", "foo", "--commit", "b"*40, code=2)
         for bad in ((), args[:2], args*2, (*args, "--subrepo-commit", "x="+"a"*40),
                     (*args[:3], "bar="+"c"*40)):
             self.finish(*bad, code=2)
@@ -49,26 +50,26 @@ class TestRuns(LedgerTestCase):
         fields["reviewer_model"] = "gpt-5"
         save(path, fields, body)
         rule = self.report()["checks"]["R7"]
-        self.assertEqual(rule, dict(status="PASS", details=[], legacy_warnings=1))
+        self.assertEqual(rule["status"], "WARN")
         self.assertEqual(self.report(0, "--all-history")["checks"]["R7"]["status"], "WARN")
         self.assertIn("same model", self.call("check", "--all-history"))
         fields["closed_at"] = "2026-12-16"
         save(path, fields, body)
-        self.call("board")
+        self.call("next", "--board")
         self.assertIn("same model", self.call("check"))
 
     def test_select_rules_no_sibling_reads(self):
-        with patch("agent_charter.integrations.orca.bot_listing", return_value=([], [])), \
-             patch("agent_charter.integrations.orca.workspace_claims", side_effect=AssertionError), \
-             patch("agent_charter.workflow.ledger.runs.records", side_effect=AssertionError):
+        with patch("agent_charter.adapters.orca.bot_listing", return_value=([], [])), \
+             patch("agent_charter.adapters.orca.workspace_claims", side_effect=AssertionError), \
+             patch("agent_charter.store.ledger.records", side_effect=AssertionError):
             self.assertEqual(list(self.report(0, "--rules", "R9", "--orca-sync")["checks"]), ["R9"])
         self.assertEqual(set(self.report(0, "--rules", "R1,R2")["checks"]), {"R1", "R2"})
         self.call("check", "--rules", "R9,R99", code=2)
 
     def test_init(self):
         self.assertEqual(list(self.base.iterdir()), [self.base/"BOARD.md"])
-        self.call("init", code=3)
-        self.call("init", "--force", "--root", str(self.root))
+        self.call("setup", "init", code=3)
+        self.call("setup", "init", "--force", "--root", str(self.root))
 
     def test_root(self):
         with patch("pathlib.Path.cwd",return_value=self.base):
@@ -78,27 +79,27 @@ class TestRuns(LedgerTestCase):
         self.start()
         path = next((self.base/"runs").iterdir())
         self.assertEqual(read(path)[0]["title"], ' text: "true"\n\u96ea ')
-        self.call("start","42","--owner","bot","--title","again",code=2)
-        self.call("log","42","--bot","bot","first")
-        self.call("log","--item","42","--bot","bot","second")
-        self.call("log","--bot","bot","daily")
-        self.call("close","42",*self.internal_read, "--summary","done","--evidence","test")
-        self.call("close","42",*self.internal_read, "--summary","again","--evidence","test",code=2)
+        self.call("task", "start","42","--owner","bot","--title","again",code=2)
+        self.call("task", "log","42","--bot","bot","first")
+        self.call("task", "log","--item","42","--bot","bot","second")
+        self.call("task", "log","--bot","bot","daily")
+        self.call("task", "close","42",*self.internal_read, "--summary","done","--evidence","test")
+        self.call("task", "close","42",*self.internal_read, "--summary","again","--evidence","test",code=2)
         self.assertEqual(read(path)[0]["status"], "closed")
         self.report()
 
     def test_invalid(self):
-        self.call("log","43","--bot","bot","missing",code=2)
-        self.call("log","--bot","../bot","invalid",code=2)
-        self.call("log","--bot","bot"," ",code=2)
+        self.call("task", "log","43","--bot","bot","missing",code=2)
+        self.call("task", "log","--bot","../bot","invalid",code=2)
+        self.call("task", "log","--bot","bot"," ",code=2)
         self.assertFalse((self.base/"journal").exists())
-        self.call("board","--date","2026-02-29",code=2)
-        self.call("start","../id","--owner","bot","--title","a",code=2)
+        self.call("next", "--board","--date","2026-02-29",code=2)
+        self.call("task", "start","../id","--owner","bot","--title","a",code=2)
 
     def test_sync_active_handoff_survives_waiting(self):
         path = self.team()
         self.sync_item("--owner", "bot", status="waiting")
-        self.call("handoff", "42", "--to", "qa", "--author", "qa", "--status", "active")
+        self.call("task", "handoff", "42", "--to", "qa", "--author", "qa", "--status", "active")
         event = dict(id="e3", kind="commented", data=dict(text="progress"), at=1797075956542)
         self.sync_item(status="Waiting", cursor="e3", events=[event])
         fields, body = read(path)
@@ -118,14 +119,14 @@ class TestRuns(LedgerTestCase):
         path = self.base/"runs"/"2026-12-12-item42.md"
         fields, body = read(path)
         self.assertEqual((fields["status"], fields["source"], fields["source_cursor"]), ("blocked", "orca:42", "e2"))
-        for part in ("QA", "Notes", "docs", "[other] e2", "waiting"):
+        for part in ("QA", "Notes", "docs", "[orca:orca] e2", "waiting"):
             self.assertIn(part, body)
-        self.call("log", "42", "--bot", "bot", "manual")
-        event = dict(id="e3", kind="commented", data=dict(text="new\n## Result"), at=1797075956542)
+        self.call("task", "log", "42", "--bot", "bot", "manual")
+        event = dict(id="e3", actor={"name":"other"}, kind="commented", data=dict(text="new\n## Result"), at=1797075956542)
         self.assertEqual(self.sync_item(cursor="e3", events=[event])[-2:], ["--after", "e2"])
         body = read(path)[1]
         self.assertIn("manual", body)
-        self.assertIn("[bot] e3", body)
+        self.assertIn("[orca:other] e3", body)
         self.assertEqual(body.count("\n## Result"), 1)
         before = self.snapshot()
         self.sync_item(cursor="e3")
@@ -163,14 +164,14 @@ class TestRuns(LedgerTestCase):
         def poll(state, **extra):
             fields = read(path)[0]
             with patch.object(orca, "lookup", return_value=dict(item=dict(number=42, status=state, **extra))):
-                out = self.call("sync", "orca", "42", "--watchdog", fields["updated_at"])
+                out = self.call("task", "sync", "orca", "42", "--watchdog", fields["updated_at"])
             return json.loads(out)["action"]
 
         before = self.snapshot()
         for extra in ({}, {"stuck": True}, {"wait": {"text": "等待处理，worker 卡死"}}):
             self.assertEqual(poll("waiting", **extra), "stale")
         self.assertEqual(poll("in_progress"), "stale")
-        self.call("sync", "orca", "42", "--watchdog", "old", code=2)
+        self.call("task", "sync", "orca", "42", "--watchdog", "old", code=2)
         self.assertEqual(self.snapshot(), before)
         self.assertEqual(poll("Waiting", wait={"text": "等待审批"}), "waiting")
         self.assertEqual(read(path)[0]["status"], "blocked")
@@ -195,7 +196,7 @@ class TestRuns(LedgerTestCase):
         def poll(events):
             item = dict(number=42, status="in_progress", updatedAt=int(now.timestamp() * 1000))
             with patch.object(orca, "lookup", return_value=dict(item=item, events=events)):
-                out = self.call("sync", "orca", "42", "--watchdog", fields["updated_at"])
+                out = self.call("task", "sync", "orca", "42", "--watchdog", fields["updated_at"])
             self.assertEqual(self.snapshot(), before)
             return json.loads(out)["action"]
 
@@ -216,14 +217,14 @@ class TestRuns(LedgerTestCase):
         self.sync_item("--owner", "bot", status="done", events=[event])
         path = next((self.base/"runs").iterdir())
         self.assertEqual(read(path)[0]["status"], "active")
-        self.assertIn("Remote orca:42 is done; close with charter close item42 --notify-receipt", read(path)[1])
+        self.assertIn("Remote orca:42 is done; close with charter task close item42 --notify-receipt", read(path)[1])
 
         before = self.snapshot()
         self.sync_item(status="done")
         self.assertEqual(before, self.snapshot())
         self.sync_item(status="done", cursor="e3", events=[dict(event, id="e3")])
         self.assertEqual(before, self.snapshot())
-        self.call("close", "42", "--exempt", "read only", "--notify-receipt", "slack:1734251234.000100",
+        self.call("task", "close", "42", "--exempt", "read only", "--notify-receipt", "slack:1734251234.000100",
                   "--summary", "verified", "--evidence", "orca:42 (e3)")
         self.sync_item(status="done", cursor="e4")
         self.assertIn("- Summary: verified\n- Evidence: orca:42 (e3)", read(path)[1])
@@ -243,15 +244,15 @@ class TestRuns(LedgerTestCase):
             with patch.object(orca, "lookup", return_value=dict(item=remote)), patch.object(
                     orca, "fetch", return_value=dict(remote_status=state)):
                 for options in (("--watchdog", stamp), ("--touch",)):
-                    out = self.call("sync", "orca", "42", *options, code=2 if state == "unknown" else 0)
+                    out = self.call("task", "sync", "orca", "42", *options, code=2 if state == "unknown" else 0)
                     if state != "unknown":
                         self.assertEqual(json.loads(out), dict(action="remote_closed_ledger_open",
                             item="item42", root=str(self.base.parent), status="active", remote_status=state))
                     self.assertEqual(before, self.snapshot())
 
         with patch.object(orca, "lookup", return_value=dict(item=dict(number=42, status="active"))):
-            self.call("sync", "orca", "42", "--watchdog", stamp, code=2)
-        watch = json.loads(self.call("watch", "--json"))
+            self.call("task", "sync", "orca", "42", "--watchdog", stamp, code=2)
+        watch = json.loads(self.call("check", "--watch", "--json"))
         self.assertEqual(watch["reason"], "stale_wakeup")
         self.assertEqual(watch["stale"][0]["item"], "item42")
         self.assertEqual(before, self.snapshot())
@@ -259,7 +260,7 @@ class TestRuns(LedgerTestCase):
     def test_cancel_manual_run(self):
         self.add("bot")
         self.start()
-        self.call("log", "42", "--bot", "bot", "manual")
+        self.call("task", "log", "42", "--bot", "bot", "manual")
         before = self.snapshot()
         self.sync_item(status="cancelled")
         self.assertEqual(before, self.snapshot())
@@ -277,20 +278,20 @@ class TestRuns(LedgerTestCase):
         self.report()
 
     def test_sync_failures(self):
-        self.call("sync", "orca", "42", "--owner", "bot", code=2)
+        self.call("task", "sync", "orca", "42", "--owner", "bot", code=2)
         self.add("bot")
         before = self.snapshot()
         with patch("subprocess.run") as run:
             for args in [("other", "42"), ("orca", "../42", "--owner", "bot"), ("orca", "42"),
                          ("orca", "42", "--owner", "bad"), ("orca", "42", "--owner", "bot", "--bot", "bad")]:
-                self.call("sync", *args, code=2)
+                self.call("task", "sync", *args, code=2)
             run.assert_not_called()
             run.return_value = subprocess.CompletedProcess([], 0, '{"result":null}')
-            self.call("sync", "orca", "42", "--owner", "bot", code=2)
+            self.call("task", "sync", "orca", "42", "--owner", "bot", code=2)
             for error in (FileNotFoundError(), subprocess.CalledProcessError(1, "orca"), subprocess.TimeoutExpired("orca", 5)):
                 run.side_effect = error
-                self.assertIn("orca", self.call("sync", "orca", "42", "--owner", "bot", code=2))
-        with patch("agent_charter.cli_write.render", side_effect=OSError("disk error")):
+                self.assertIn("orca", self.call("task", "sync", "orca", "42", "--owner", "bot", code=2))
+        with patch("agent_charter.cli.write.render", side_effect=OSError("disk error")):
             self.sync_item("--owner", "bot", code=2)
         self.assertEqual(before, self.snapshot())
         self.report()
@@ -306,12 +307,12 @@ class TestRuns(LedgerTestCase):
     def test_updated_at_on_run_writes(self):
         path = self.team()
         commands = [
-            ("start", "42", "--title", "work", "--owner", "bot", "--reviewer", "qa"),
-            ("log", "42", "--bot", "bot", "progress"),
-            ("log", "--item", "42", "--bot", "bot", "more"),
-            ("handoff", "42", "--to", "qa"),
-            ("review", "42", "--by", "qa", "--verdict", "pass", *self.models),
-            ("close", "42", "--notify-exempt", "internal task", "--summary", "done", "--evidence", "tests"),
+            ("task", "start", "42", "--title", "work", "--owner", "bot", "--reviewer", "qa"),
+            ("task", "log", "42", "--bot", "bot", "progress"),
+            ("task", "log", "--item", "42", "--bot", "bot", "more"),
+            ("task", "handoff", "42", "--to", "qa"),
+            ("task", "review", "42", "--by", "qa", "--verdict", "pass", *self.models),
+            ("task", "close", "42", "--notify-exempt", "internal task", "--summary", "done", "--evidence", "tests"),
         ]
         for second, command in enumerate(commands):
             now = datetime(2026, 12, 13, 12, 0, second, 123456)
@@ -344,7 +345,7 @@ class TestRuns(LedgerTestCase):
             clock.now.return_value += timedelta(hours=1)
             self.sync_item("--touch", events=[note])
             fields["updated_at"] = clock.now.return_value.astimezone().isoformat()
-            self.assertEqual(read(path), (fields, body))
+            self.assertEqual(tuple(read(path)), (fields, body))
             after = self.snapshot()
             self.assertEqual([p for p in after if after[p] != before[p]], [path])
 
@@ -353,15 +354,15 @@ class TestRuns(LedgerTestCase):
         self.start()
         stamp = datetime(2020, 1, 2, 3, 4)
         fields = dict(synced_at="2020-01-02 03:04", date="2000-01-01")
-        self.assertEqual(rules.last_activity(fields, path), stamp.astimezone())
+        self.assertEqual(rules.last_activity(fields, path.stat().st_mtime), stamp.astimezone())
         fields.update(updated_at="bad", synced_at="2021-01-01T02:00:00+02:00")
-        self.assertEqual(rules.last_activity(fields, path), datetime(2021, 1, 1, tzinfo=timezone.utc))
+        self.assertEqual(rules.last_activity(fields, path.stat().st_mtime), datetime(2021, 1, 1, tzinfo=timezone.utc))
         fields = dict(date="2000-01-01")
         os.utime(path, (stamp.timestamp(), stamp.timestamp()))
-        self.assertEqual(rules.last_activity(fields, path), stamp.astimezone())
+        self.assertEqual(rules.last_activity(fields, path.stat().st_mtime), stamp.astimezone())
         self.assertEqual(rules.last_activity(fields), datetime(2000, 1, 1).astimezone())
         fields.update(updated_at="2026-01-01", synced_at="invalid")
-        self.assertEqual(rules.last_activity(fields, path), stamp.astimezone())
+        self.assertEqual(rules.last_activity(fields, path.stat().st_mtime), stamp.astimezone())
 
     def test_stale_legacy_file(self):
         path = self.team()
@@ -375,7 +376,7 @@ class TestRuns(LedgerTestCase):
             path.write_text(text)
             if not synced:
                 os.utime(path, (old.timestamp(), old.timestamp()))
-            row = json.loads(self.call("stale", "--json"))["stale"][0]
+            row = json.loads(self.call("next", "--stale", "--json"))["stale"][0]
             self.assertEqual(row["updated_at"], old.astimezone().isoformat())
             self.assertIn("R7 stale item42", str(self.report(0, "--all-history")["warnings"]))
 
@@ -384,13 +385,13 @@ class TestRuns(LedgerTestCase):
         self.start()
         self.finish("--exempt", "read only")
         self.open_run("--reviewer", "qa", ident="43")
-        self.call("handoff", "43", "--to", "qa")
-        self.call("decide", "--slug", "ship", "--title", "Ship", "--owner", "bot",
+        self.call("task", "handoff", "43", "--to", "qa")
+        self.call("decide", "add", "--slug", "ship", "--title", "Ship", "--owner", "bot",
                   "--why", "tested", "--conclusion", "ready")
         board = self.base/"BOARD.md"
         board.write_text("unchanged")
         before = self.snapshot()
-        data = json.loads(self.call("board", "--json"))
+        data = json.loads(self.call("next", "--board", "--json"))
         self.assertEqual(self.snapshot(), before)
         self.assertEqual(data["root"], str(self.root))
         self.assertEqual(data["counts"], dict(active=1, closed=1, decisions=1, members=2))
@@ -399,11 +400,11 @@ class TestRuns(LedgerTestCase):
         self.assertEqual(data["decisions"][0]["slug"], "ship")
         self.assertEqual([m["id"] for m in data["members"]], ["bot", "qa"])
         board.unlink()
-        self.assertEqual(data, json.loads(self.call("board", "--json")))
+        self.assertEqual(data, json.loads(self.call("next", "--board", "--json")))
         self.assertFalse(board.exists())
 
     def test_stale_empty_ledger(self):
-        report = json.loads(self.call("stale", "--json", "--fail-on-stale", code=0))
+        report = json.loads(self.call("next", "--stale", "--json", "--fail-on-stale", code=0))
         self.assertEqual(report["stale"], [])
 
     def test_stale(self):
@@ -412,11 +413,11 @@ class TestRuns(LedgerTestCase):
         with patch.object(runs, "datetime", wraps=datetime) as clock:
             clock.now.return_value = now - timedelta(minutes=42)
             self.open_run("--branch", "feat/a", "--reviewer", "qa")
-            self.call("handoff", "42", "--to", "qa")
+            self.call("task", "handoff", "42", "--to", "qa")
             self.open_run(ident="44")
-            self.call("handoff", "44", "--to", "qa", "--status", "blocked")
+            self.call("task", "handoff", "44", "--to", "qa", "--status", "blocked")
             self.open_run(ident="45")
-            self.call("close", "45", *self.internal_read, "--summary", "done", "--evidence", "tests")
+            self.call("task", "close", "45", *self.internal_read, "--summary", "done", "--evidence", "tests")
             clock.now.return_value = now - timedelta(minutes=30)
             for ident in ("43", "41"):
                 self.open_run(ident=ident)
@@ -424,28 +425,28 @@ class TestRuns(LedgerTestCase):
             self.open_run(ident="40")
             clock.now.return_value = now
             before = self.snapshot()
-            report = json.loads(self.call("stale", "--json", "--fail-on-stale", code=3))
+            report = json.loads(self.call("next", "--stale", "--json", "--fail-on-stale", code=3))
             self.assertEqual(report["threshold_minutes"], 30)
             self.assertEqual([r["item"] for r in report["stale"]], ["item42", "item41", "item43"])
             updated = (now - timedelta(minutes=42)).astimezone().isoformat()
             self.assertEqual(report["stale"][0], dict(item="item42", status="in_review", owner="bot",
                              reviewer="qa", idle_minutes=42, updated_at=updated, branch="feat/a",
                              source="manual", path=str(path)))
-            line = self.call("stale", "--minutes", "30").splitlines()[0]
+            line = self.call("next", "--stale", "--minutes", "30").splitlines()[0]
             for part in ("item42", "in_review", "bot", "qa", "42m", updated, "feat/a", "manual"):
                 self.assertIn(part, line)
-            included = self.call("stale", "--include-blocked", "--fail-on-stale", code=3)
+            included = self.call("next", "--stale", "--include-blocked", "--fail-on-stale", code=3)
             self.assertIn("item44", included)
             self.assertNotIn("item45", included)
-            self.assertEqual(self.call("stale", "--minutes", "43", "--fail-on-stale").strip(),
+            self.assertEqual(self.call("next", "--stale", "--minutes", "43", "--fail-on-stale").strip(),
                              "OK: no stale runs (>= 43m)")
             self.assertEqual(before, self.snapshot())
 
     def test_stale_minutes_validation(self):
         for value in ("0", "-1", "bad"):
-            self.call("stale", "--minutes", value, "--fail-on-stale", code=2)
+            self.call("next", "--stale", "--minutes", value, "--fail-on-stale", code=2)
         self.call("check", "--stale-minutes", "-1", code=2)
-        self.scan("stale", "--minutes", "0", "--scan-dir", str(self.root), code=2)
+        self.scan("next", "--stale", "--minutes", "0", "--scan-dir", str(self.root), code=2)
 
     def test_check_stale_minutes(self):
         path = self.team()
@@ -464,9 +465,9 @@ class TestRuns(LedgerTestCase):
         self.team()
         for ident in ("41", "42", "43"):
             self.open_run(ident=ident)
-            self.call("handoff", ident, "--to", "qa", "--status", "in_review" if ident == "42" else "active",
+            self.call("task", "handoff", ident, "--to", "qa", "--status", "in_review" if ident == "42" else "active",
                       "--date", "2001-01-01")
-        self.call("handoff", "43", "--to", "qa", "--status", "blocked")
+        self.call("task", "handoff", "43", "--to", "qa", "--status", "blocked")
         result = self.report(0, "--wip-limit", "1", "--stale-hours", "2")
         self.assertEqual(result["checks"]["R7"]["status"], "WARN")
         for word in ("qa", "WIP", "stale", "blocked", "item42"):
@@ -482,16 +483,16 @@ class TestRuns(LedgerTestCase):
         self.sync_item(status="done", cursor="e3")
         self.assertEqual(read(path)[0]["status"], "active")
         for i in range(2):
-            self.call("handoff", "42", "--to", "qa")
+            self.call("task", "handoff", "42", "--to", "qa")
             self.sync_item(cursor=f"e{4+i}")
             self.assertEqual(read(path)[0]["status"], "in_review")
-            self.call("review", "42", "--by", "qa", "--verdict", "reject")
+            self.call("task", "review", "42", "--by", "qa", "--verdict", "reject", "--finding", "S1:module:defect:fix error")
         self.sync_item(status="in_progress", cursor="e6")
         self.assertEqual(read(path)[0]["review"], "reject")
         self.sync_item(status="done", cursor="e6")
         self.assertEqual(read(path)[0]["status"], "blocked")
-        self.call("handoff", "42", "--to", "qa")
-        self.call("review", "42", "--by", "qa", "--verdict", "pass", "--commit", sha, "--author-model", "gpt-5", "--reviewer-model", "claude-opus-5-5")
+        self.call("task", "handoff", "42", "--to", "qa")
+        self.call("task", "review", "42", "--by", "qa", "--verdict", "pass", "--commit", sha, "--author-model", "gpt-5", "--reviewer-model", "claude-opus-5-5")
         self.finish("--commit", sha)
         self.sync_item(status="done", cursor="e7")
         fields = read(path)[0]
@@ -504,9 +505,9 @@ class TestRuns(LedgerTestCase):
         self.team()
         self.start()
         before = self.snapshot()
-        with patch("agent_charter.cli_write.render", side_effect=OSError("disk error")):
-            self.call("handoff", "42", "--to", "qa", code=2)
-            self.call("review", "42", "--by", "qa", "--verdict", "reject", code=2)
+        with patch("agent_charter.cli.write.render", side_effect=OSError("disk error")):
+            self.call("task", "handoff", "42", "--to", "qa", code=2)
+            self.call("task", "review", "42", "--by", "qa", "--verdict", "reject", "--finding", "S1:module:defect:fix error", code=2)
         self.assertEqual({p:v[0] for p,v in self.snapshot().items()}, {p:v[0] for p,v in before.items()})
         self.assertFalse((self.base/"journal").exists())
 
@@ -517,7 +518,7 @@ class TestRuns(LedgerTestCase):
         self.assertEqual(read(path)[0]["source"], "manual")
         self.assertIn("manual", board.read_text())
         path.write_text(path.read_text().replace("source: manual\n", ""))
-        board.write_text("<!-- AUTO-GENERATED by charter board; DO NOT EDIT -->\n# Agent Charter\n\n## Active Runs\n\n"
+        board.write_text("<!-- AUTO-GENERATED by charter next --board; DO NOT EDIT -->\n# Agent Charter\n\n## Active Runs\n\n"
                          "| Item | Title | Owner | Created | Latest |\n| --- | --- | --- | --- | --- |\n"
                          '| [item42](runs/2026-12-12-item42.md) |  text: "true" \u96ea  | bot | 2026-12-12 |  |\n\n'
                          "## Recent Closed & Decisions\n\n\n## Bots Recent Activity\n\n" +
@@ -525,7 +526,7 @@ class TestRuns(LedgerTestCase):
         self.assertEqual(self.report(1)["checks"]["R5"]["status"], "FAIL")
         board.write_text(board.read_text().replace("\u96ea", "other"))
         self.assertEqual(self.report(1)["checks"]["R5"]["status"], "FAIL")
-        self.call("board")
+        self.call("next", "--board")
         self.assertIn("manual", board.read_text())
         self.finish("--exempt", "read only")
         self.assertIn("manual", board.read_text().split("## Recent Closed")[1])
@@ -539,9 +540,9 @@ class TestRuns(LedgerTestCase):
         self.sync_item("--date", "2026-12-13", cursor="e3")
         synced = read(path)[0]["synced_at"]
         self.assertRegex(synced, r"^2026-12-13 \d\d:\d\d$")
-        self.call("log", "42", "--bot", "bot", "progress")
-        self.call("handoff", "42", "--to", "qa")
-        self.call("review", "42", "--by", "qa", "--verdict", "pass", *self.models)
+        self.call("task", "log", "42", "--bot", "bot", "progress")
+        self.call("task", "handoff", "42", "--to", "qa")
+        self.call("task", "review", "42", "--by", "qa", "--verdict", "pass", *self.models)
         self.finish()
         fields = read(path)[0]
         self.assertEqual((fields["source"], fields["source_cursor"], fields["synced_at"]), ("orca:42", "e3", synced))
@@ -554,9 +555,9 @@ class TestRuns(LedgerTestCase):
         self.assertIn("bot WIP 4 > 3", self.call("check"))
         self.finish("--exempt", "read only")
         self.assertNotIn("WIP", self.call("check"))
-        self.call("log", "41", "--bot", "bot", "work", "--date", "2000-01-01")
+        self.call("task", "log", "41", "--bot", "bot", "work", "--date", "2000-01-01")
         self.assertIn("stale item41", self.call("check"))
-        self.call("log", "41", "--bot", "bot", "updated", "--date", "2099-01-01")
+        self.call("task", "log", "41", "--bot", "bot", "updated", "--date", "2099-01-01")
         self.assertNotIn("stale item41", self.call("check"))
 
     def test_primary_from_linked_worktree(self):
@@ -578,10 +579,10 @@ class TestRuns(LedgerTestCase):
         self.sync_item("--owner", "bot", "--reviewer", "bot", code=2)
         self.assertFalse(path.exists())
         self.sync_item("--owner", "bot", "--reviewer", "qa")
-        self.call("handoff", "42", "--to", "qa")
+        self.call("task", "handoff", "42", "--to", "qa")
         self.sync_item(status="done", cursor="e3")
         self.assertEqual(read(path)[0]["status"], "in_review")
-        self.call("review", "42", "--by", "qa", "--verdict", "pass", *self.models)
+        self.call("task", "review", "42", "--by", "qa", "--verdict", "pass", *self.models)
         self.sync_item(status="done", cursor="e3")
         self.assertEqual(read(path)[0]["status"], "in_review")
         self.finish()
@@ -592,10 +593,10 @@ class TestRuns(LedgerTestCase):
         for ident in ("lead", "tester", "builder"):
             self.add(ident, "--model", "gpt-6.3-astra" if ident == "builder" else "gemini-4-neon")
         for owner in ("lead", "tester"):
-            self.call("start", owner, "--owner", owner, "--title", "code", "--author", "builder",
+            self.call("task", "start", owner, "--owner", owner, "--title", "code", "--author", "builder",
                       "--reviewer", "tester")
-            self.call("review", owner, "--by", "builder", "--verdict", "pass", code=2)
-            self.call("review", owner, "--by", "tester", "--verdict", "pass",*self.models)
+            self.call("task", "review", owner, "--by", "builder", "--verdict", "pass", code=2)
+            self.call("task", "review", owner, "--by", "tester", "--verdict", "pass",*self.models)
             fields, _ = read(self.base/"runs"/f"2026-12-12-item{owner}.md")
             self.assertEqual(fields["author_model"], "gpt-6.3-astra")
         self.assertEqual(self.report(0, "--stale-hours", "999999")["checks"]["R7"]["status"], "PASS")
@@ -605,18 +606,18 @@ class TestRuns(LedgerTestCase):
         self.add("dev")
         self.open_run("--author", "unknown", code=2)
         self.open_run()
-        self.call("handoff", "42", "--to", "dev", "--author", "dev")
+        self.call("task", "handoff", "42", "--to", "dev", "--author", "dev")
         self.assertEqual(read(path)[0]["owner"], "bot")
-        self.call("review", "42", "--by", "bot", "--author", "qa", "--verdict", "pass", *self.models)
+        self.call("task", "review", "42", "--by", "bot", "--author", "qa", "--verdict", "pass", *self.models)
         self.assertEqual(read(path)[0]["author"], "qa")
         self.finish("--author", "bot", code=2)
         self.finish("--author", "dev", code=2)
         self.finish("--author", "qa")
         self.open_run(ident="43")
-        self.call("review", "43", "--by", "qa", "--verdict", "pass", *self.models)
-        self.call("close","43","--summary","ok","--evidence","ok","--author","dev","--notify-exempt","internal",code=2)
-        self.call("review","43","--by","qa","--author","dev","--verdict","pass",*self.models)
-        self.call("close", "43", "--summary", "ok", "--evidence", "ok", "--author", "dev",
+        self.call("task", "review", "43", "--by", "qa", "--verdict", "pass", *self.models)
+        self.call("task", "close","43","--summary","ok","--evidence","ok","--author","dev","--notify-exempt","internal",code=2)
+        self.call("task", "review","43","--by","qa","--author","dev","--verdict","pass",*self.models)
+        self.call("task", "close", "43", "--summary", "ok", "--evidence", "ok", "--author", "dev",
                   "--notify-exempt", "内部子单")
         self.assertEqual(read(path.with_name("2026-12-12-item43.md"))[0]["author"], "dev")
 
@@ -632,8 +633,8 @@ class TestRuns(LedgerTestCase):
 
     def test_default_model_engine_family(self):
         self.team()
-        self.call("member", "set", "qa", "--engine", "codex", "--model", "default", "--orca-bot", "qa")
+        self.call("team", "set", "qa", "--engine", "codex", "--model", "default", "--orca-bot", "qa")
         self.open_run()
         for model in ("gpt-6.3-astra", "gemini-4-neon"):
-            self.call("review", "42", "--by", "qa", "--verdict", "pass", "--author-model", "claude-opus-5", "--reviewer-model", model)
+            self.call("task", "review", "42", "--by", "qa", "--verdict", "pass", "--author-model", "claude-opus-5", "--reviewer-model", model)
             self.assertEqual("differs from MEMBERS.md" in str(self.report(0, "--all-history")["warnings"]), model.startswith("gemini"))

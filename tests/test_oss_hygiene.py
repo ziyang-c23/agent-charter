@@ -80,7 +80,7 @@ def check_wheel(path):
         files=archive.namelist()
         assert any(name.endswith("skill/agent-charter/SKILL.md") for name in files)
         assert any(name.endswith("hooks/pre-commit") for name in files)
-        assert "agent_charter/cli.py" in files
+        assert "agent_charter/cli/main.py" in files
         for name in files:
             assert "app" not in Path(name).parts
             assert re.match(r"^(agent_charter/|[^/]+\.dist-info/|[^/]+\.data/data/share/agent-charter/(hooks/|skill/agent-charter/))",name),name
@@ -136,7 +136,7 @@ class Hygiene(unittest.TestCase):
         self.assertFalse(list(violations("orca feishu lark-cli slack webhook github gitlab gitleaks")))
 
     def test_layers(self):
-        levels=dict(foundation=0,workflow=1,bootstrap=1,governance=2,integrations=3,ops=3,app=4)
+        levels=dict(core=0, store=1, engine=2, adapters=3, cli=4)
         for file in SOURCE.rglob("*.py"):
             parts=file.relative_to(SOURCE).parts
             if parts[0] not in levels:
@@ -153,7 +153,8 @@ class Hygiene(unittest.TestCase):
                 for name in modules:
                     target=name.removeprefix("agent_charter.").split(".")[0]
                     self.assertLessEqual(levels.get(target,0),levels[parts[0]],(file,name))
-                    self.assertFalse(name.startswith("agent_charter.cli"),(file,name))
+                    if parts[0] != "cli":
+                        self.assertFalse(name.startswith("agent_charter.cli"),(file,name))
 
     def test_wheel(self):
         import tomllib
